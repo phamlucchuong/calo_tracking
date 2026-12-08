@@ -55,7 +55,7 @@ func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis
 
 	tgRepo := telegram.NewRepository(gormDB)
 	s.tgClient = telegram.NewHTTPBotClient(cfg.TelegramAPIBase, cfg.TelegramBotToken)
-	s.tgService = telegram.NewService(tgRepo, redisCache, log)
+	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, log)
 	s.tgHandler = telegram.NewHandler(s.tgService, s.tgClient, cfg, log)
 
 	s.echo.Validator = NewValidator()
