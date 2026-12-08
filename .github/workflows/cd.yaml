@@ -1,0 +1,15 @@
+name: CD
+
+# Placeholder: CD chưa triển khai. Workflow này kích hoạt khi push vào main
+# nhưng hiện chỉ in thông báo; triển khai deploy thật sau.
+"on":
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    name: deploy (not implemented)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: 'echo "CD placeholder: deploy to production is not implemented yet."'
