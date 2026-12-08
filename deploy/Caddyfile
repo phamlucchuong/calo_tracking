@@ -1,0 +1,35 @@
+# Calo Tracking prod reverse proxy (single EC2).
+#
+# SITE_ADDRESS comes from the caddy service environment in
+# docker-compose.prod.yaml (host ${SITE_ADDRESS:-}).
+#   - With a domain:  SITE_ADDRESS=calo.example.com  -> Caddy serves
+#     https://calo.example.com with automatic Let's Encrypt TLS.
+#   - IP-only EC2:    SITE_ADDRESS unset/empty          -> plain HTTP on :80.
+#
+# Backend health:  GET /health          -> backend:8080
+# Backend API:     /api/*               -> backend:8080
+# MCP + agent:     /mcp*, POST /chat    -> mcp-server:8001
+
+{$SITE_ADDRESS::80} {
+	encode gzip
+
+	handle /health {
+		reverse_proxy backend:8080
+	}
+
+	handle /api/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /mcp* {
+		reverse_proxy mcp-server:8001
+	}
+
+	handle /chat {
+		reverse_proxy mcp-server:8001
+	}
+
+	handle {
+		respond "calo-tracking ok" 200
+	}
+}

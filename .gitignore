@@ -1,0 +1,73 @@
+# ─── Go (backend/) ───────────────────────────────────────────────
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Go workspace file
+go.work
+go.work.sum
+
+# Compiled binaries (if backend/ ever builds with `go build` instead of `go run`)
+backend/bin/
+backend/server
+backend/server.exe
+
+# ─── Environment files ───────────────────────────────────────────
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!.env.example
+
+# ─── Logs ────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ─── OS junk ─────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ─── Editor / IDE ────────────────────────────────────────────────
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.sw?
+*.swo
+
+# ─── Frontend ────────────────────────────────────────────────────
+# Defense-in-depth: frontend/.gitignore already covers these, but
+# keep them here in case the frontend dir is ever moved or shared.
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/*.local
+
+# ─── mcp-server (Python) ─────────────────────────────────────────
+mcp-server/node_modules/
+mcp-server/dist/
+mcp-server/build/
+mcp-server/.venv/
+mcp-server/*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# ─── Claude / AI tooling ─────────────────────────────────────────
+.claude/settings.local.json

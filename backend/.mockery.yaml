@@ -1,0 +1,23 @@
+with-expecter: true
+mockname: "Mock{{.InterfaceName}}"
+outpkg: "{{.PackageName}}mocks" # Đặt tên package rõ ràng, ví dụ: usermocks, ordermocks
+filename: "mock_{{.InterfaceNameLower}}.go" # Chuẩn tên file snake_case: mock_user_repository.go
+dir: "{{.InterfaceDirRelative}}/mocks" # Co-located mocks ngay trong package domain
+
+packages:
+  # Module 1: User
+  chuongpl/calo-tracking/internal/feature/user:
+    interfaces:
+      Repository:
+      Service:
+
+  # Module 2: Auth
+  chuongpl/calo-tracking/internal/feature/auth:
+    interfaces:
+      Service:
+
+  # Module 3: Telegram (base: link/unlink + webhook, không dính domain)
+  chuongpl/calo-tracking/internal/features/telegram:
+    interfaces:
+      Repository:
+      Service:

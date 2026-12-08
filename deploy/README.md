@@ -1,0 +1,152 @@
+# Deploy prod lên EC2 (single instance, Docker Compose)
+
+Stack: `docker-compose.prod.yaml` — `postgresql` + `redis` (internal only)
++ `migrate` (chạy 1 lần) + `backend` + `mcp-server` + `caddy` (`:80/:443`).
+
+## 0. Yêu cầu
+
+- EC2 Ubuntu 22.04/24.04 (tối thiểu 1 vCPU / 2 GB RAM), SG inbound mở
+  `22` (SSH, giới hạn IP của bạn), `80`, `443`. **Không mở** `5432/6379/8080/8001`.
+- (Khuyến nghị) 1 domain trỏ A-record về Elastic IP — Caddy tự cấp TLS.
+  IP-only vẫn chạy được nhưng chỉ HTTP.
+- EBS root ≥ 20 GB (data nằm ở docker volumes `postgresql_data/redis_data/caddy_*`).
+
+## 1. Cài Docker trên EC2
+
+```bash
+sudo apt-get update && sudo apt-get install -y docker.io docker-compose-plugin git
+sudo usermod -aG docker $USER && newgrp docker
+docker compose version
+```
+
+## 2. Lấy code
+
+```bash
+git clone <repo-url> calo_tracking && cd calo_tracking
+git checkout <release-tag-hoặc-main>
+```
+
+## 3. Tạo env files (không commit)
+
+### `backend/.env` (bắt buộc)
+
+```bash
+cp backend/.env.example backend/.env
+nano backend/.env
+```
+
+Đặt tối thiểu:
+
+```env
+PORT=8080
+ENVIRONMENT=production
+POSTGRES_USER=<đổi>
+POSTGRES_PASSWORD=<random 32+ ký tự>
+POSTGRES_DB=calo_tracking
+POSTGRESQL_PORT=5432
+REDIS_HOST=redis
+REDIS_PORT=6379
+POSTGRES_HOST=localhost
+JWT_ACCESS_SECRET=<openssl rand -hex 32>
+JWT_REFRESH_SECRET=<openssl rand -hex 32, khác access>
+ACCESS_TOKEN_EXPIRATION=5
+REFRESH_TOKEN_EXPIRATION=1440
+ALLOWED_ORIGINS=https://<domain-của-bạn>
+# Webhook-only bot (không long-polling): Telegram gọi ngược vào URL công khai.
+# Trên EC2 có domain: https://<domain>/api/v1/telegram/webhook
+TELEGRAM_ENABLED=false
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_WEBHOOK_URL=https://<domain-của-bạn>/api/v1/telegram/webhook
+TELEGRAM_WEBHOOK_SECRET=<openssl rand -hex 32>
+TELEGRAM_API_BASE=https://api.telegram.org
+```
+
+Lưu ý: `POSTGRES_HOST/REDIS_HOST` trong file này chỉ dùng cho lệnh local;
+container `backend` đã override thành `postgresql`/`redis` trong compose.
+
+Tạo secret nhanh: `openssl rand -hex 32`.
+
+### `mcp-server/.env` (nếu dùng chatbot)
+
+```bash
+cp mcp-server/.env.example mcp-server/.env
+nano mcp-server/.env
+```
+
+```env
+BACKEND_URL=http://backend:8080
+HOST=0.0.0.0
+PORT=8001
+ANTHROPIC_API_KEY=<key>
+AGENT_MODEL=
+AGENT_MAX_TURNS=10
+```
+
+Không có `ANTHROPIC_API_KEY` thì `/health`, `/mcp/*` vẫn chạy,
+riêng `POST /chat` trả `502`.
+
+### Domain (optional nhưng nên có)
+
+```bash
+export SITE_ADDRESS=calo.example.com   # có domain -> Caddy tự HTTPS
+# export SITE_ADDRESS=                  # IP-only -> HTTP :80
+```
+
+Hoặc ghi vào file `.env` ở repo root: `SITE_ADDRESS=calo.example.com`
+(compose đọc `${SITE_ADDRESS}` từ root `.env`/shell).
+
+## 4. Chạy (dùng script tự động — khuyến nghị)
+
+```bash
+bash scripts/deploy.sh --check-only   # kiểm tra env + compose trước
+sudo SITE_ADDRESS=calo.example.com bash scripts/deploy.sh --yes
+# lần sau update code: bash scripts/deploy.sh --pull --yes
+```
+
+Script tự: validate secrets (chặn placeholder dev), `up -d --build`,
+đợi `migrate` exit 0, đợi `backend`/`mcp-server` healthy, verify `/health`
+qua caddy rồi in `ps`. Chi tiết cờ: `bash scripts/deploy.sh --help`.
+
+Chạy tay (tương đương, khi cần debug từng bước):
+
+```bash
+docker compose -f docker-compose.prod.yaml up -d --build
+docker compose -f docker-compose.prod.yaml ps
+docker compose -f docker-compose.prod.yaml logs -f migrate   # expect "up" thành công rồi exit 0
+docker compose -f docker-compose.prod.yaml logs -f backend caddy
+```
+
+Kiểm tra:
+
+```bash
+curl -s http://localhost/health              # qua Caddy -> backend (trên EC2)
+curl -s http://localhost:8080/health || true  # backend không publish port -> phải fail từ ngoài, đúng ý đồ
+docker compose -f docker-compose.prod.yaml exec postgresql pg_isready -U "$POSTGRES_USER"
+```
+
+Từ máy bạn:
+
+```bash
+curl -s https://<domain>/health
+curl -s https://<domain>/mcp/ -o /dev/null -w "%{http_code}\n"  # MCP endpoint
+```
+
+## 5. Vận hành
+
+- Update code: `git pull && docker compose -f docker-compose.prod.yaml up -d --build`
+  (`migrate` tự chạy lại, idempotent).
+- Backup DB: `docker run --rm -v calo_tracking_postgresql_data:/data -v $PWD:/bak alpine tar czf /bak/pg-$(date +%F).tgz /data`
+  (lên lịch cron + copy ra S3/EBS snapshot).
+- Logs: `docker compose -f docker-compose.prod.yaml logs --tail=200 backend|mcp-server|caddy`.
+- Restart: `docker compose -f docker-compose.prod.yaml restart backend`.
+
+## 6. Sự cố thường gặp
+
+| Triệu chứng | Nguyên nhân / sửa |
+|---|---|
+| `backend` unhealthy | `docker logs backend`; kiểm tra `backend/.env` sai pass DB, hoặc `migrate` chưa `service_completed_successfully` |
+| `migrate` exit != 0 | sai `POSTGRES_USER/PASSWORD/DB`; sửa `backend/.env` rồi `up -d --build` |
+| Caddy không có TLS | `SITE_ADDRESS` chưa phải domain trỏ đúng IP; port 80 phải mở để Let's Encrypt verify |
+| 401/CORS từ web | `ALLOWED_ORIGINS` phải là `https://<domain>` chính xác, không trailing slash |
+| Cookie không lưu | prod dùng `Secure` cookie → bắt buộc HTTPS; IP-only HTTP sẽ mất session持久 — dùng domain + TLS |
+| `/chat` 502 | thiếu `ANTHROPIC_API_KEY` trong `mcp-server/.env` |

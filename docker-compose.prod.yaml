@@ -1,0 +1,144 @@
+services:
+  postgresql:
+    image: postgres:16-alpine
+    container_name: postgresql
+    env_file:
+      - backend/.env
+    volumes:
+      - postgresql_data:/var/lib/postgresql/data
+    # No ports published: DB is reachable only inside backend-net.
+    # Debug from the host via: docker compose -f docker-compose.prod.yaml exec postgresql pg_isready
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "$$POSTGRES_USER", "-d", "$$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - backend-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    command: redis-server --appendonly yes --loglevel warning
+    volumes:
+      - redis_data:/data
+    # No ports published: reachable only inside backend-net.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - backend-net
+
+  # Applies backend/migrations/* on every deploy. Exits 0 when the
+  # schema is up to date (migrate is idempotent via schema_migrations).
+  migrate:
+    image: migrate/migrate:v4.18.2
+    container_name: migrate
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    env_file:
+      - backend/.env
+    volumes:
+      - ./backend/migrations:/migrations:ro
+      - ./deploy/migrate.sh:/run-migrate.sh:ro
+    entrypoint: ["sh", "/run-migrate.sh"]
+    restart: "no"
+    networks:
+      - backend-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: calo-tracking-api:latest
+    container_name: backend
+    # Override hosts so the backend reaches siblings via the compose
+    # network DNS names rather than localhost.
+    environment:
+      POSTGRES_HOST: postgresql
+      REDIS_HOST: redis
+      ENVIRONMENT: production
+      PORT: "8080"
+    env_file:
+      - backend/.env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgresql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/server", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - backend-net
+
+  mcp-server:
+    build:
+      context: ./mcp-server
+      dockerfile: Dockerfile
+    image: calo-tracking-mcp:latest
+    container_name: mcp-server
+    environment:
+      BACKEND_URL: http://backend:8080
+      PORT: "8001"
+    env_file:
+      - mcp-server/.env
+    depends_on:
+      backend:
+        condition: service_healthy
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=5)\""]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - backend-net
+
+  # Single public entrypoint: 80/443 only. Caddy gets automatic HTTPS
+  # when SITE_ADDRESS is a real domain (e.g. calo.example.com).
+  # For IP-only EC2 without a domain, leave SITE_ADDRESS empty to serve plain HTTP on :80.
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    depends_on:
+      - backend
+      - mcp-server
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    networks:
+      - backend-net
+
+volumes:
+  postgresql_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  backend-net:
+    driver: bridge
