@@ -133,7 +133,7 @@ type fakeBot struct {
 	sent []string
 }
 
-func (f *fakeBot) GetMe(_ context.Context) (int64, string, error) { return 1, "bot", nil }
+func (f *fakeBot) GetMe(_ context.Context) (int64, string, error)  { return 1, "bot", nil }
 func (f *fakeBot) SetWebhook(_ context.Context, _, _ string) error { return nil }
 func (f *fakeBot) DeleteWebhook(_ context.Context) error           { return nil }
 func (f *fakeBot) GetWebhookInfo(_ context.Context) (*WebhookInfo, error) {
@@ -195,7 +195,7 @@ func setup() (*service, *fakeRepo, *fakeCache, *fakeBot) {
 	bot := &fakeBot{}
 	uid := uuid.New()
 	svc := &service{
-		repo: repo,
+		repo:  repo,
 		cache: c,
 		auth: &fakeAuth{
 			passwords: map[string]string{"user@example.com": "secret123"},
