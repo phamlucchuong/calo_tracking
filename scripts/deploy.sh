@@ -137,7 +137,7 @@ fi
 if [ "${BACKEND_URL:-}" != "http://backend:8080" ]; then
   log_warn "BACKEND_URL=${BACKEND_URL:-<unset>} in mcp-server/.env — inside compose it must be http://backend:8080."
 fi
-[ -n "${ANTHROPIC_API_KEY:-}" ] || log_warn "ANTHROPIC_API_KEY is empty — /mcp works but POST /chat will return 502."
+[ -n "${OPENCODE_API_KEY:-}" ] || log_warn "OPENCODE_API_KEY is empty — /mcp works but POST /chat will return 502."
 
 if [ "${fail}" -ne 0 ]; then
   log_error "env validation failed. Fix backend/.env per deploy/README.md, then re-run."

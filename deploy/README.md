@@ -77,12 +77,12 @@ nano mcp-server/.env
 BACKEND_URL=http://backend:8080
 HOST=0.0.0.0
 PORT=8001
-ANTHROPIC_API_KEY=<key>
-AGENT_MODEL=
-AGENT_MAX_TURNS=10
+OPENCODE_API_KEY=<oc_sk_...>
+# OPENCODE_MODEL=muse-spark-1.3-contributor
+# OPENCODE_MAX_TURNS=10
 ```
 
-Không có `ANTHROPIC_API_KEY` thì `/health`, `/mcp/*` vẫn chạy,
+Không có `OPENCODE_API_KEY` thì `/health`, `/mcp/*` vẫn chạy,
 riêng `POST /chat` trả `502`.
 
 ### Domain (optional nhưng nên có)
@@ -149,4 +149,4 @@ curl -s https://<domain>/mcp/ -o /dev/null -w "%{http_code}\n"  # MCP endpoint
 | Caddy không có TLS | `SITE_ADDRESS` chưa phải domain trỏ đúng IP; port 80 phải mở để Let's Encrypt verify |
 | 401/CORS từ web | `ALLOWED_ORIGINS` phải là `https://<domain>` chính xác, không trailing slash |
 | Cookie không lưu | prod dùng `Secure` cookie → bắt buộc HTTPS; IP-only HTTP sẽ mất session持久 — dùng domain + TLS |
-| `/chat` 502 | thiếu `ANTHROPIC_API_KEY` trong `mcp-server/.env` |
+| `/chat` 502 | thiếu `OPENCODE_API_KEY` trong `mcp-server/.env` |

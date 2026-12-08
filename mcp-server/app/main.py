@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from . import config
 from .agent import run_chat
 from .backend import BackendClient, BackendError
+from .opencode_llm import OpencodeError
 from .tools import mcp, register_tools
 
 
@@ -28,6 +29,7 @@ app.mount("/mcp", mcp.streamable_http_app())
 class ChatRequest(BaseModel):
     message: str
     token: str = ""
+    session_id: str = ""  # id hội thoại ổn định cho x-opencode-session (tự sinh nếu trống)
 
 
 class ChatResponse(BaseModel):
@@ -54,9 +56,11 @@ async def chat(req: ChatRequest, authorization: str = Header(default="")) -> Cha
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="message must not be empty")
     try:
-        out = await run_chat(app.state.backend, token, req.message)
+        out = await run_chat(app.state.backend, token, req.message, session_id=req.session_id)
     except BackendError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
+    except OpencodeError as exc:
+        raise HTTPException(status_code=exc.status if exc.status != 500 else 502, detail=exc.message)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return ChatResponse(reply=out["reply"])
