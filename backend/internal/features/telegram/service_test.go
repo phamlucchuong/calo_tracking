@@ -294,9 +294,30 @@ func (f *fakeAuth) RefreshToken(_ context.Context, _ string) (*auth.AuthResponse
 
 func (f *fakeAuth) Logout(_ context.Context, _ string, _ time.Duration) error { return nil }
 
+type fakeAssistant struct {
+	related     bool
+	answer      string
+	classifyErr error
+	answerErr   error
+	answered    int
+}
+
+func (f *fakeAssistant) ClassifyRelated(_ context.Context, _, _ string) (bool, error) {
+	return f.related, f.classifyErr
+}
+
+func (f *fakeAssistant) Answer(_ context.Context, _, _ string) (string, error) {
+	f.answered++
+	return f.answer, f.answerErr
+}
+
 // ---------------------------------------------------------------- helpers
 
 func setup() (*service, *fakeRepo, *fakeCache, *fakeBot, *userStore) {
+	return setupWithAssistant(nil, "test")
+}
+
+func setupWithAssistant(asst Assistant, env string) (*service, *fakeRepo, *fakeCache, *fakeBot, *userStore) {
 	repo := newFakeRepo()
 	c := newFakeCache()
 	bot := &fakeBot{}
@@ -307,11 +328,13 @@ func setup() (*service, *fakeRepo, *fakeCache, *fakeBot, *userStore) {
 	}
 	store.add(&user.User{ID: uuid.New(), Name: "Seed", Email: "user@example.com", Password: string(hash)})
 	svc := &service{
-		repo:  repo,
-		cache: c,
-		auth:  &fakeAuth{store: store},
-		users: &fakeUserSvc{store: store},
-		log:   slog.Default(),
+		repo:      repo,
+		cache:     c,
+		auth:      &fakeAuth{store: store},
+		users:     &fakeUserSvc{store: store},
+		env:       env,
+		assistant: asst,
+		log:       slog.Default(),
 	}
 	return svc, repo, c, bot, store
 }
@@ -391,11 +414,11 @@ func TestLoginFlowWrongPassword(t *testing.T) {
 	if _, err := repo.GetByTelegramID(ctx, 42); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatal("no link must be created on failure")
 	}
-	// State đã xóa: nhắn tiếp phải về nhánh "chưa hiểu".
+	// State đã xóa: nhắn tiếp phải rơi vào pre-gate login.
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "user@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "chưa hiểu") {
+	if got := bot.last(); !strings.Contains(got, "đăng nhập") {
 		t.Fatalf("state must be cleared after turn3, got %q", got)
 	}
 }
@@ -441,12 +464,12 @@ func TestLoginCancelledByCommand(t *testing.T) {
 	if got := bot.last(); !strings.Contains(got, "/login") || !strings.Contains(got, "/logout") {
 		t.Fatalf("/tools must list commands, got %q", got)
 	}
-	// Trạng thái login đã hủy: text thường không còn được coi là username.
+	// Trạng thái login đã hủy: text thường rơi vào pre-gate login.
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "user@example.com")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "chưa hiểu") {
-		t.Fatalf("login state must be cancelled by command, got %q", got)
+	if got := bot.last(); !strings.Contains(got, "đăng nhập") {
+		t.Fatalf("cancelled flow must fall back to login gate, got %q", got)
 	}
 }
 
@@ -483,7 +506,7 @@ func TestToolsListsAllCommands(t *testing.T) {
 	}
 	got := bot.last()
 	for _, cmd := range []string{"/start", "/link", "/login", "/sign-up", "/logout",
-		"/change-username", "/change-email", "/change-password", "/unlink", "/tools", "/help"} {
+		"/change-username", "/change-email", "/change-password", "/unlink", "/readme", "/tools", "/help"} {
 		if !strings.Contains(got, cmd) {
 			t.Fatalf("/tools missing %s, got %q", cmd, got)
 		}
@@ -495,8 +518,114 @@ func TestPlainTextWithoutState(t *testing.T) {
 	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "xin chào")); err != nil {
 		t.Fatal(err)
 	}
+	if got := bot.last(); !strings.Contains(got, "đăng nhập") {
+		t.Fatalf("unlinked free text must require login, got %q", got)
+	}
+}
+
+func TestQuestionLegacyWithoutAssistant(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
+		t.Fatal(err)
+	}
 	if got := bot.last(); !strings.Contains(got, "chưa hiểu") {
-		t.Fatalf("got %q", got)
+		t.Fatalf("linked free text without assistant must keep legacy reply, got %q", got)
+	}
+}
+
+func TestQuestionBlockedWhenUnrelated(t *testing.T) {
+	asst := &fakeAssistant{related: false, answer: "should not be used"}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "test")
+	ctx := context.Background()
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "thời tiết hôm nay thế nào?")); err != nil {
+		t.Fatal(err)
+	}
+	got := bot.last()
+	if !strings.Contains(got, "chưa liên quan") {
+		t.Fatalf("unrelated question must be blocked, got %q", got)
+	}
+	if asst.answered != 0 {
+		t.Fatal("answer must not be called for unrelated question")
+	}
+}
+
+func TestQuestionAnsweredWhenRelated(t *testing.T) {
+	asst := &fakeAssistant{related: true, answer: "1 bát phở bò khoảng 450 calo."}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "test")
+	ctx := context.Background()
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); got != "1 bát phở bò khoảng 450 calo." {
+		t.Fatalf("related question must be answered, got %q", got)
+	}
+}
+
+func TestQuestionTooLong(t *testing.T) {
+	asst := &fakeAssistant{related: true, answer: "x"}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "test")
+	ctx := context.Background()
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, strings.Repeat("a", 2001))); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "rút gọn") {
+		t.Fatalf("long question must be shortened, got %q", got)
+	}
+	if asst.answered != 0 {
+		t.Fatal("LLM must not be called for overlong question")
+	}
+}
+
+func TestAssistantErrorDevShowsDetail(t *testing.T) {
+	asst := &fakeAssistant{classifyErr: errors.New("boom-conn-refused")}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "dev")
+	ctx := context.Background()
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
+		t.Fatalf("error must be swallowed after user report, got %v", err)
+	}
+	if got := bot.last(); !strings.Contains(got, "boom-conn-refused") {
+		t.Fatalf("dev must show detail in chat, got %q", got)
+	}
+}
+
+func TestAssistantErrorProdHidesDetail(t *testing.T) {
+	asst := &fakeAssistant{classifyErr: errors.New("boom-conn-refused")}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "production")
+	ctx := context.Background()
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
+		t.Fatalf("error must be swallowed after user report, got %v", err)
+	}
+	got := bot.last()
+	if !strings.Contains(got, "thử lại sau") {
+		t.Fatalf("prod must show generic error, got %q", got)
+	}
+	if strings.Contains(got, "boom-conn-refused") {
+		t.Fatalf("prod must not leak detail, got %q", got)
+	}
+}
+
+func TestReadmeShowsBusinessGuideOnly(t *testing.T) {
+	svc, _, _, bot, _ := setup()
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/readme")); err != nil {
+		t.Fatal(err)
+	}
+	got := bot.last()
+	for _, want := range []string{"Calo Tracking", "/login", "/sign-up", "/tools", "/logout"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("/readme missing %q, got %q", want, got)
+		}
+	}
+	for _, leak := range []string{"Redis", "JWT", "webhook", "API", "ENVIRONMENT"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("/readme must not leak internals (%q), got %q", leak, got)
+		}
 	}
 }
 
