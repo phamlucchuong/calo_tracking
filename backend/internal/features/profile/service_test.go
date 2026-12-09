@@ -14,8 +14,8 @@ import (
 )
 
 type stubRepo struct {
-	row *profile.UserProfile
-	err error
+	row   *profile.UserProfile
+	err   error
 	saved *profile.UserProfile
 }
 
@@ -34,8 +34,8 @@ func (s *stubRepo) Upsert(_ context.Context, p *profile.UserProfile) (*profile.U
 	return p, nil
 }
 
-func strptr(s string) *string { return &s }
-func fptr(f float64) *float64 { return &f }
+func strptr(s string) *string  { return &s }
+func fptr(f float64) *float64  { return &f }
 func dateptr(s string) *string { return &s }
 
 func TestService_Upsert_CreatesWithTargets(t *testing.T) {

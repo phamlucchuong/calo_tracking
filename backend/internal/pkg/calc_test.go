@@ -69,8 +69,8 @@ func TestMacroTargets(t *testing.T) {
 	t.Parallel()
 
 	p, f, c := pkg.MacroTargets(70, 1950, "cut")
-	assert.InDelta(t, 140, p, 0.1)          // 70 * 2.0
-	assert.InDelta(t, 1950*0.25/9, f, 0.1)  // fat 25%
+	assert.InDelta(t, 140, p, 0.1)         // 70 * 2.0
+	assert.InDelta(t, 1950*0.25/9, f, 0.1) // fat 25%
 	assert.InDelta(t, (1950-140*4-f*9)/4, c, 0.1)
 
 	p, _, _ = pkg.MacroTargets(70, 2500, "bulk")
