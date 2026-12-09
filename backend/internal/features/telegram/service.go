@@ -1,8 +1,7 @@
 package telegram
 
-// Telegram base cho calo-tracking: chỉ quản lý liên kết tài khoản
-// (link-code qua Redis + webhook). Logic domain (calo/meal/...) sẽ gọi
-// vào đây sau, không nằm trong gói base.
+// Telegram cho calo-tracking: liên kết tài khoản (link-code qua Redis +
+// webhook) và ghi nhận nhanh /can, /an, /homnay qua body/nutrition service.
 
 import (
 	"context"
@@ -19,6 +18,8 @@ import (
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
+	"chuongpl/calo-tracking/internal/features/body"
+	"chuongpl/calo-tracking/internal/features/nutrition"
 	"chuongpl/calo-tracking/internal/platform/cache"
 	"chuongpl/calo-tracking/internal/platform/db"
 
@@ -63,6 +64,9 @@ var commands = []commandDef{
 	{name: "change-email", desc: "/change-email [email mới] — đổi email đăng nhập"},
 	{name: "change-password", desc: "/change-password — đổi mật khẩu"},
 	{name: "unlink", desc: "/unlink — hủy liên kết"},
+	{name: "can", desc: "/can <kg> — ghi cân nặng. Ví dụ: /can 70.5"},
+	{name: "an", desc: "/an <tên món> [số lượng] — ghi món ăn. Ví dụ: /an phở bò 1"},
+	{name: "homnay", desc: "/homnay — báo cáo calo/nước/cân hôm nay"},
 	{name: "readme", desc: "/readme — giới thiệu app và hướng dẫn sử dụng"},
 	{name: "tools", desc: "/tools — liệt kê các lệnh"},
 	{name: "help", desc: "/help — xem trợ giúp"},
@@ -82,18 +86,22 @@ type service struct {
 	cache      cache.Cache
 	auth       auth.Service
 	users      user.Service
+	body       body.Service
+	meals      nutrition.Service
 	env        string
 	assistant  Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
 	identities identity.Repository
 	log        *slog.Logger
 }
 
-func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
+func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, bodySvc body.Service, nutritionSvc nutrition.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
 	return &service{
 		repo:       repo,
 		cache:      cache,
 		auth:       authSvc,
 		users:      userSvc,
+		body:       bodySvc,
+		meals:      nutritionSvc,
 		env:        env,
 		assistant:  assistant,
 		identities: identities,
@@ -295,6 +303,12 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 		return s.changeEmail(ctx, client, chatID, telegramID, args)
 	case "change-password":
 		return s.startChangePassword(ctx, client, chatID, telegramID)
+	case "can":
+		return s.logWeight(ctx, client, chatID, telegramID, args)
+	case "an":
+		return s.logMeal(ctx, client, chatID, telegramID, args)
+	case "homnay":
+		return s.todaySummary(ctx, client, chatID, telegramID)
 	case "tools":
 		return client.SendMessage(ctx, chatID, toolsText())
 	case "readme":
@@ -447,6 +461,9 @@ const helpText = `Lệnh hỗ trợ:
 /change-email [email mới] — đổi email đăng nhập
 /change-password — đổi mật khẩu
 /unlink — hủy liên kết
+/can <kg> — ghi cân nặng
+/an <tên món> [số lượng] — ghi món ăn
+/homnay — báo cáo calo/nước/cân hôm nay
 /readme — giới thiệu app và hướng dẫn sử dụng
 /tools — liệt kê các lệnh
 /help — xem trợ giúp`
@@ -460,6 +477,7 @@ App giúp bạn ghi nhận món ăn theo bữa, tổng hợp calo nạp vào m�
 Cách dùng bot:
 1. Bắt đầu với /start. Liên kết tài khoản bằng 1 trong 3 cách: /login (đã có tài khoản), /sign-up (tạo mới), /link <mã> (lấy mã trong app).
 2. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng — bot trả lời sau khi bạn đã đăng nhập.
+3. Ghi nhanh mỗi ngày: /can <kg> để log cân, /an <tên món> [số lượng] để log bữa ăn, /homnay để xem báo cáo calo/nước/cân hôm nay.
 3. Đổi thông tin khi cần: /change-username, /change-email, /change-password.
 4. Xong việc: /logout để đăng xuất.
 5. Xem lại lệnh bất cứ lúc nào: /tools. Trợ giúp nhanh: /help.
