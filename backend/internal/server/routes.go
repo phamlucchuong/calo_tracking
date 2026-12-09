@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"chuongpl/calo-tracking/internal/feature/auth"
+	"chuongpl/calo-tracking/internal/features/telegram"
 
 	"github.com/labstack/echo/v5"
 )
@@ -31,8 +32,12 @@ func (s *Server) SetupRoutes() {
 	tgGroup.DELETE("/account", s.tgHandler.Unlink)
 
 	// Public: called by Telegram servers, not by users. Authenticity comes
-	// from the secret-token header, not JWT (see Handler.Webhook).
-	v1.POST("/telegram/webhook", s.tgHandler.Webhook)
+	// from the middleware chain (secret token, then external identity),
+	// not JWT (see Handler.Webhook).
+	v1.POST("/telegram/webhook", s.tgHandler.Webhook,
+		telegram.VerifyWebhookSecret(s.cfg.TelegramWebhookSecret),
+		telegram.RequireIdentity(s.identityRepo, s.userService, s.log),
+	)
 }
 
 func (s *Server) healthCheck(c *echo.Context) error {
