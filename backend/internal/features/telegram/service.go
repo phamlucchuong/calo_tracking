@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"chuongpl/calo-tracking/internal/feature/auth"
+	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
 	"chuongpl/calo-tracking/internal/platform/cache"
 	"chuongpl/calo-tracking/internal/platform/db"
@@ -77,24 +78,26 @@ type Service interface {
 }
 
 type service struct {
-	repo      Repository
-	cache     cache.Cache
-	auth      auth.Service
-	users     user.Service
-	env       string
-	assistant Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
-	log       *slog.Logger
+	repo       Repository
+	cache      cache.Cache
+	auth       auth.Service
+	users      user.Service
+	env        string
+	assistant  Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
+	identities identity.Repository
+	log        *slog.Logger
 }
 
-func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, env string, assistant Assistant, log *slog.Logger) Service {
+func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
 	return &service{
-		repo:      repo,
-		cache:     cache,
-		auth:      authSvc,
-		users:     userSvc,
-		env:       env,
-		assistant: assistant,
-		log:       log,
+		repo:       repo,
+		cache:      cache,
+		auth:       authSvc,
+		users:      userSvc,
+		env:        env,
+		assistant:  assistant,
+		identities: identities,
+		log:        log,
 	}
 }
 
@@ -143,6 +146,11 @@ func (s *service) UnlinkByUser(ctx context.Context, userID uuid.UUID) error {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrTelegramNotLinked
 		}
+		return err
+	}
+	// Xóa luôn identity mapping của provider này (không còn thì bỏ qua).
+	if err := s.identities.DeleteByUserIDProvider(ctx, userID, identity.ProviderTelegram); err != nil &&
+		!errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	return nil
@@ -268,7 +276,7 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 		}
 		return s.linkWithCode(ctx, client, chatID, telegramID, username, args[0])
 	case "unlink":
-		if err := s.repo.DeleteByTelegramID(ctx, telegramID); err != nil {
+		if err := s.unlinkTelegramID(ctx, telegramID); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return client.SendMessage(ctx, chatID, "Tài khoản Telegram này chưa liên kết với ai.")
 			}
@@ -343,9 +351,55 @@ func (s *service) linkWithCode(ctx context.Context, client BotClient, chatID, te
 // ở nơi khác — caller trả message thân thiện thay vì 500.
 var errLinkRace = errors.New("tài khoản này vừa được liên kết ở nơi khác, thử lại")
 
-// upsertLink gắn telegramID vào userID: cập nhật bản ghi đã có theo
-// telegramID hoặc userID, nếu chưa có thì tạo mới.
+// upsertLink gắn telegramID vào user rồi lưu external id vào bảng identities
+// (đăng ký/liên kết qua bot). Dùng chung cho /link, /login, /sign-up.
 func (s *service) upsertLink(ctx context.Context, userID uuid.UUID, telegramID int64, username string) error {
+	if err := s.upsertTelegramLink(ctx, userID, telegramID, username); err != nil {
+		return err
+	}
+	return s.ensureIdentity(ctx, userID, telegramID)
+}
+
+// ensureIdentity lưu external id khi liên kết qua bot: chưa có thì tạo,
+// có rồi khác user thì chuyển sang user mới (đổi chủ tài khoản Telegram).
+func (s *service) ensureIdentity(ctx context.Context, userID uuid.UUID, telegramID int64) error {
+	ext := extID(telegramID)
+	existing, err := s.identities.GetByProviderExternal(ctx, identity.ProviderTelegram, ext)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		return s.identities.Create(ctx, &identity.Identity{
+			UserID:         userID,
+			Provider:       identity.ProviderTelegram.String(),
+			ExternalUserID: ext,
+		})
+	}
+	if existing.UserID == userID {
+		return nil
+	}
+	existing.UserID = userID
+	return s.identities.Update(ctx, existing)
+}
+
+func extID(telegramID int64) string { return strconv.FormatInt(telegramID, 10) }
+
+// unlinkTelegramID xóa liên kết Telegram + identity mapping (best-effort:
+// identity thiếu thì bỏ qua, telegram row thiếu thì báo RecordNotFound).
+func (s *service) unlinkTelegramID(ctx context.Context, telegramID int64) error {
+	if err := s.repo.DeleteByTelegramID(ctx, telegramID); err != nil {
+		return err
+	}
+	if err := s.identities.DeleteByProviderExternal(ctx, identity.ProviderTelegram, extID(telegramID)); err != nil &&
+		!errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return nil
+}
+
+// upsertTelegramLink gắn telegramID vào userID: cập nhật bản ghi đã có theo
+// telegramID hoặc userID, nếu chưa có thì tạo mới.
+func (s *service) upsertTelegramLink(ctx context.Context, userID uuid.UUID, telegramID int64, username string) error {
 	now := time.Now()
 	if existing, err := s.repo.GetByTelegramID(ctx, telegramID); err == nil {
 		existing.UserID = userID
@@ -552,7 +606,7 @@ func isInvalidCredentials(err error) bool {
 // logout (/logout): hủy gắn kết của Telegram hiện tại (= đăng xuất).
 func (s *service) logout(ctx context.Context, client BotClient, chatID, telegramID int64) error {
 	_ = s.clearFlowState(ctx, chatID)
-	if err := s.repo.DeleteByTelegramID(ctx, telegramID); err != nil {
+	if err := s.unlinkTelegramID(ctx, telegramID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return client.SendMessage(ctx, chatID, "Bạn chưa đăng nhập tài khoản nào. Gõ /login để bắt đầu.")
 		}

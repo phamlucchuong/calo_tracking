@@ -8,6 +8,7 @@ import (
 
 	"chuongpl/calo-tracking/internal/config"
 	"chuongpl/calo-tracking/internal/feature/auth"
+	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
 	"chuongpl/calo-tracking/internal/features/telegram"
 	"chuongpl/calo-tracking/internal/platform/cache"
@@ -31,6 +32,7 @@ type Server struct {
 	tgHandler        *telegram.Handler
 	tgService        telegram.Service
 	tgClient         telegram.BotClient
+	identityRepo     identity.Repository
 }
 
 func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis.Client) *Server {
@@ -55,13 +57,14 @@ func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis
 
 	tgRepo := telegram.NewRepository(gormDB)
 	s.tgClient = telegram.NewHTTPBotClient(cfg.TelegramAPIBase, cfg.TelegramBotToken)
+	s.identityRepo = identity.NewRepository(gormDB)
 	var tgAssistant telegram.Assistant
 	if cfg.OpencodeAPIKey != "" {
 		tgAssistant = telegram.NewOpencodeAssistant(cfg.OpencodeAPIBaseURL, cfg.OpencodeAPIKey, cfg.OpencodeModel)
 	} else {
 		log.Warn("OPENCODE_API_KEY is empty — bot hỏi-đáp AI tắt, text lạ giữ behavior cũ")
 	}
-	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, s.userService, cfg.Environment, tgAssistant, log)
+	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, s.userService, cfg.Environment, tgAssistant, s.identityRepo, log)
 	s.tgHandler = telegram.NewHandler(s.tgService, s.tgClient, cfg, log)
 
 	s.echo.Validator = NewValidator()
