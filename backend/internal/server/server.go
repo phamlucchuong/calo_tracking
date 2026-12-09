@@ -10,6 +10,7 @@ import (
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
+	"chuongpl/calo-tracking/internal/features/profile"
 	"chuongpl/calo-tracking/internal/features/telegram"
 	"chuongpl/calo-tracking/internal/platform/cache"
 
@@ -29,6 +30,8 @@ type Server struct {
 	userService      user.Service
 	authHandler      *auth.Handler
 	authService      auth.Service
+	profileHandler   *profile.Handler
+	profileService   profile.Service
 	tgHandler        *telegram.Handler
 	tgService        telegram.Service
 	tgClient         telegram.BotClient
@@ -54,6 +57,10 @@ func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis
 
 	s.authService = auth.NewService(s.userService, redisCache, cfg, log)
 	s.authHandler = auth.NewHandler(s.authService, cfg, log)
+
+	profileRepo := profile.NewRepository(gormDB)
+	s.profileService = profile.NewService(profileRepo, log)
+	s.profileHandler = profile.NewHandler(s.profileService, cfg, log)
 
 	tgRepo := telegram.NewRepository(gormDB)
 	s.tgClient = telegram.NewHTTPBotClient(cfg.TelegramAPIBase, cfg.TelegramBotToken)
