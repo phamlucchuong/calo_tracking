@@ -47,8 +47,8 @@ func (h *Handler) LogMeasurement(c *echo.Context) error {
 
 	resp, err := h.svc.Log(c.Request().Context(), userID, req)
 	if err != nil {
-		switch {
-		case err == ErrMeasuredAtFuture:
+		switch err {
+		case ErrMeasuredAtFuture:
 			return pkg.JSONError(c, http.StatusUnprocessableEntity, pkg.CodeValidationError, "measured_at cannot be more than 1 day in the future")
 		default:
 			h.log.Error("log measurement failed", slog.String("error", err.Error()))
