@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	ErrProfileNotFound = errors.New("profile not found")
+	ErrProfileNotFound  = errors.New("profile not found")
 	ErrInvalidBirthdate = errors.New("invalid birthdate")
 )
 

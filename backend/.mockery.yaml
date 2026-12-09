@@ -27,3 +27,9 @@ packages:
     interfaces:
       Repository:
       Service:
+
+  # Module 5: Body (chỉ số cơ thể theo thời gian)
+  chuongpl/calo-tracking/internal/features/body:
+    interfaces:
+      Repository:
+      Service:
