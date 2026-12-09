@@ -28,6 +28,9 @@ type Config struct {
 	TelegramAPIBase        string   `mapstructure:"TELEGRAM_API_BASE"`
 	TelegramWebhookURL     string   `mapstructure:"TELEGRAM_WEBHOOK_URL"`
 	TelegramWebhookSecret  string   `mapstructure:"TELEGRAM_WEBHOOK_SECRET"`
+	OpencodeAPIKey         string   `mapstructure:"OPENCODE_API_KEY"`
+	OpencodeAPIBaseURL     string   `mapstructure:"OPENCODE_API_BASE_URL"`
+	OpencodeModel          string   `mapstructure:"OPENCODE_MODEL"`
 }
 
 func LoadConfig() (*Config, error) {
@@ -54,6 +57,9 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("TELEGRAM_API_BASE", "https://api.telegram.org")
 	viper.SetDefault("TELEGRAM_WEBHOOK_URL", "")
 	viper.SetDefault("TELEGRAM_WEBHOOK_SECRET", "")
+	viper.SetDefault("OPENCODE_API_KEY", "")
+	viper.SetDefault("OPENCODE_API_BASE_URL", "https://opencode.ai/inference/go/openai/v1")
+	viper.SetDefault("OPENCODE_MODEL", "muse-spark-1.3-contributor")
 
 	_ = viper.ReadInConfig()
 

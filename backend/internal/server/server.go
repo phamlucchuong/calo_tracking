@@ -55,7 +55,13 @@ func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis
 
 	tgRepo := telegram.NewRepository(gormDB)
 	s.tgClient = telegram.NewHTTPBotClient(cfg.TelegramAPIBase, cfg.TelegramBotToken)
-	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, s.userService, log)
+	var tgAssistant telegram.Assistant
+	if cfg.OpencodeAPIKey != "" {
+		tgAssistant = telegram.NewOpencodeAssistant(cfg.OpencodeAPIBaseURL, cfg.OpencodeAPIKey, cfg.OpencodeModel)
+	} else {
+		log.Warn("OPENCODE_API_KEY is empty — bot hỏi-đáp AI tắt, text lạ giữ behavior cũ")
+	}
+	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, s.userService, cfg.Environment, tgAssistant, log)
 	s.tgHandler = telegram.NewHandler(s.tgService, s.tgClient, cfg, log)
 
 	s.echo.Validator = NewValidator()
