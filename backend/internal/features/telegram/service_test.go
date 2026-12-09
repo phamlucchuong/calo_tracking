@@ -11,10 +11,12 @@ import (
 
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/user"
+	"chuongpl/calo-tracking/internal/pkg"
 	"chuongpl/calo-tracking/internal/platform/cache"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -88,6 +90,99 @@ func (f *fakeRepo) DeleteByTelegramID(_ context.Context, id int64) error {
 	return nil
 }
 
+type userStore struct {
+	mu      sync.Mutex
+	byID    map[uuid.UUID]*user.User
+	byEmail map[string]*user.User
+}
+
+func newUserStore() *userStore {
+	return &userStore{byID: map[uuid.UUID]*user.User{}, byEmail: map[string]*user.User{}}
+}
+
+func (s *userStore) add(u *user.User) {
+	s.byID[u.ID] = u
+	s.byEmail[u.Email] = u
+}
+
+type fakeUserSvc struct {
+	store *userStore
+}
+
+func (f *fakeUserSvc) GetByEmailAndDeletedAtIsNull(_ context.Context, email string) (*user.User, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if u, ok := f.store.byEmail[email]; ok {
+		return u, nil
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (f *fakeUserSvc) Create(_ context.Context, u *user.User) (*user.UserResponse, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if _, ok := f.store.byEmail[u.Email]; ok {
+		return nil, user.ErrUserAlreadyExists
+	}
+	if u.ID == uuid.Nil {
+		u.ID = uuid.New()
+	}
+	f.store.add(u)
+	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
+}
+
+func (f *fakeUserSvc) GetByID(_ context.Context, id uuid.UUID) (*user.UserResponse, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if u, ok := f.store.byID[id]; ok {
+		return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
+	}
+	return nil, user.ErrUserNotFound
+}
+
+func (f *fakeUserSvc) GetAllUsers(_ context.Context, _, _ int) ([]*user.UserResponse, *pkg.PaginationMeta, error) {
+	return nil, nil, errors.New("not implemented")
+}
+
+func (f *fakeUserSvc) Update(_ context.Context, id uuid.UUID, req user.UpdateUserRequest) (*user.UserResponse, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	u, ok := f.store.byID[id]
+	if !ok {
+		return nil, user.ErrUserNotFound
+	}
+	if req.Email != "" && req.Email != u.Email {
+		if _, taken := f.store.byEmail[req.Email]; taken {
+			return nil, user.ErrUserAlreadyExists
+		}
+		delete(f.store.byEmail, u.Email)
+		u.Email = req.Email
+		f.store.byEmail[u.Email] = u
+	}
+	if req.Name != "" {
+		u.Name = req.Name
+	}
+	if req.Password != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
+		u.Password = string(hash)
+	}
+	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
+}
+
+func (f *fakeUserSvc) Delete(_ context.Context, id uuid.UUID) error {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if u, ok := f.store.byID[id]; ok {
+		delete(f.store.byID, id)
+		delete(f.store.byEmail, u.Email)
+		return nil
+	}
+	return user.ErrUserNotFound
+}
+
 type fakeCache struct {
 	mu sync.Mutex
 	m  map[string]string
@@ -156,24 +251,36 @@ func (f *fakeBot) last() string {
 }
 
 type fakeAuth struct {
-	passwords map[string]string // email -> password
-	ids       map[string]uuid.UUID
+	store *userStore
 }
 
-func (f *fakeAuth) Register(_ context.Context, _ auth.RegisterRequest) (*user.UserResponse, error) {
-	return nil, errors.New("not implemented")
+func (f *fakeAuth) Register(_ context.Context, req auth.RegisterRequest) (*user.UserResponse, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	if _, ok := f.store.byEmail[req.Email]; ok {
+		return nil, user.ErrUserAlreadyExists
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+	u := &user.User{ID: uuid.New(), Name: req.Name, Email: req.Email, Password: string(hash)}
+	f.store.add(u)
+	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
 }
 
 func (f *fakeAuth) Login(_ context.Context, req auth.LoginRequest) (*auth.AuthResponse, error) {
-	want, ok := f.passwords[req.Email]
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	u, ok := f.store.byEmail[req.Email]
 	if !ok {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if req.Password != want {
+	if err := bcrypt.CompareHashAndPassword([]byte(u.Password), []byte(req.Password)); err != nil {
 		return nil, errors.New("invalid credentials")
 	}
 	tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, auth.CustomClaims{
-		RegisteredClaims: jwt.RegisteredClaims{Subject: f.ids[req.Email].String()},
+		RegisteredClaims: jwt.RegisteredClaims{Subject: u.ID.String()},
 	}).SignedString([]byte("test"))
 	if err != nil {
 		return nil, err
@@ -189,21 +296,39 @@ func (f *fakeAuth) Logout(_ context.Context, _ string, _ time.Duration) error { 
 
 // ---------------------------------------------------------------- helpers
 
-func setup() (*service, *fakeRepo, *fakeCache, *fakeBot) {
+func setup() (*service, *fakeRepo, *fakeCache, *fakeBot, *userStore) {
 	repo := newFakeRepo()
 	c := newFakeCache()
 	bot := &fakeBot{}
-	uid := uuid.New()
+	store := newUserStore()
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret123"), bcrypt.DefaultCost)
+	if err != nil {
+		panic(err)
+	}
+	store.add(&user.User{ID: uuid.New(), Name: "Seed", Email: "user@example.com", Password: string(hash)})
 	svc := &service{
 		repo:  repo,
 		cache: c,
-		auth: &fakeAuth{
-			passwords: map[string]string{"user@example.com": "secret123"},
-			ids:       map[string]uuid.UUID{"user@example.com": uid},
-		},
-		log: slog.Default(),
+		auth:  &fakeAuth{store: store},
+		users: &fakeUserSvc{store: store},
+		log:   slog.Default(),
 	}
-	return svc, repo, c, bot
+	return svc, repo, c, bot, store
+}
+
+// linkSeed gắn telegramID vào user có sẵn email trong store.
+func linkSeed(ctx context.Context, t *testing.T, repo *fakeRepo, store *userStore, tgID int64, email string) uuid.UUID {
+	t.Helper()
+	store.mu.Lock()
+	u, ok := store.byEmail[email]
+	store.mu.Unlock()
+	if !ok {
+		t.Fatalf("seed user %s missing", email)
+	}
+	if err := repo.Create(ctx, &TelegramAccount{UserID: u.ID, TelegramID: tgID, Username: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	return u.ID
 }
 
 func update(chatID, tgID int64, text string) Update {
@@ -218,7 +343,7 @@ func update(chatID, tgID int64, text string) Update {
 // ---------------------------------------------------------------- tests
 
 func TestLoginFlowSuccess(t *testing.T) {
-	svc, repo, _, bot := setup()
+	svc, repo, _, bot, _ := setup()
 	ctx := context.Background()
 
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/login")); err != nil {
@@ -251,7 +376,7 @@ func TestLoginFlowSuccess(t *testing.T) {
 }
 
 func TestLoginFlowWrongPassword(t *testing.T) {
-	svc, repo, _, bot := setup()
+	svc, repo, _, bot, _ := setup()
 	ctx := context.Background()
 
 	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/login"))
@@ -276,7 +401,7 @@ func TestLoginFlowWrongPassword(t *testing.T) {
 }
 
 func TestLoginUnknownUser(t *testing.T) {
-	svc, _, _, bot := setup()
+	svc, _, _, bot, _ := setup()
 	ctx := context.Background()
 
 	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/login"))
@@ -290,7 +415,7 @@ func TestLoginUnknownUser(t *testing.T) {
 }
 
 func TestLoginAlreadyLinked(t *testing.T) {
-	svc, repo, _, bot := setup()
+	svc, repo, _, bot, _ := setup()
 	ctx := context.Background()
 
 	uid := uuid.New()
@@ -306,7 +431,7 @@ func TestLoginAlreadyLinked(t *testing.T) {
 }
 
 func TestLoginCancelledByCommand(t *testing.T) {
-	svc, _, _, bot := setup()
+	svc, _, _, bot, _ := setup()
 	ctx := context.Background()
 
 	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/login"))
@@ -326,7 +451,7 @@ func TestLoginCancelledByCommand(t *testing.T) {
 }
 
 func TestLogout(t *testing.T) {
-	svc, repo, _, bot := setup()
+	svc, repo, _, bot, _ := setup()
 	ctx := context.Background()
 
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/logout")); err != nil {
@@ -352,12 +477,13 @@ func TestLogout(t *testing.T) {
 }
 
 func TestToolsListsAllCommands(t *testing.T) {
-	svc, _, _, bot := setup()
+	svc, _, _, bot, _ := setup()
 	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/tools")); err != nil {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	for _, cmd := range []string{"/start", "/link", "/login", "/logout", "/unlink", "/tools", "/help"} {
+	for _, cmd := range []string{"/start", "/link", "/login", "/sign-up", "/logout",
+		"/change-username", "/change-email", "/change-password", "/unlink", "/tools", "/help"} {
 		if !strings.Contains(got, cmd) {
 			t.Fatalf("/tools missing %s, got %q", cmd, got)
 		}
@@ -365,7 +491,7 @@ func TestToolsListsAllCommands(t *testing.T) {
 }
 
 func TestPlainTextWithoutState(t *testing.T) {
-	svc, _, _, bot := setup()
+	svc, _, _, bot, _ := setup()
 	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "xin chào")); err != nil {
 		t.Fatal(err)
 	}
@@ -375,11 +501,220 @@ func TestPlainTextWithoutState(t *testing.T) {
 }
 
 func TestUnknownCommand(t *testing.T) {
-	svc, _, _, bot := setup()
+	svc, _, _, bot, _ := setup()
 	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/nope")); err != nil {
 		t.Fatal(err)
 	}
 	if got := bot.last(); !strings.Contains(got, "/tools") {
 		t.Fatalf("unknown command must hint /tools, got %q", got)
+	}
+}
+
+func TestSignupFlowSuccess(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "tên") {
+		t.Fatalf("turn1 must ask name, got %q", got)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "Nguyen Van A")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "email") {
+		t.Fatalf("turn2 must ask email, got %q", got)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "new@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "password") {
+		t.Fatalf("turn3 must ask password, got %q", got)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "secret123")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "thành công") {
+		t.Fatalf("turn4 must report success, got %q", got)
+	}
+	store.mu.Lock()
+	u := store.byEmail["new@example.com"]
+	store.mu.Unlock()
+	if u == nil || u.Name != "Nguyen Van A" {
+		t.Fatalf("user must be created with name, got %+v", u)
+	}
+	acct, err := repo.GetByTelegramID(ctx, 42)
+	if err != nil {
+		t.Fatalf("link must be created: %v", err)
+	}
+	if acct.UserID != u.ID {
+		t.Fatal("link must point to the new user")
+	}
+}
+
+func TestSignupDuplicateEmail(t *testing.T) {
+	svc, repo, _, bot, _ := setup()
+	ctx := context.Background()
+
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up"))
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "Someone"))
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "user@example.com"))
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "secret123")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "email đã được dùng") {
+		t.Fatalf("duplicate email must fail, got %q", got)
+	}
+	if _, err := repo.GetByTelegramID(ctx, 42); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("no link must be created on failure")
+	}
+}
+
+func TestSignupInvalidEmailAndShortPassword(t *testing.T) {
+	svc, _, _, bot, _ := setup()
+	ctx := context.Background()
+
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up"))
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "Someone"))
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "not-an-email")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "đúng định dạng") {
+		t.Fatalf("bad email must be rejected, got %q", got)
+	}
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "ok@example.com"))
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "short")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "ít nhất 8 ký tự") {
+		t.Fatalf("short password must be rejected, got %q", got)
+	}
+}
+
+func TestSignupAlreadyLinked(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "đã đăng nhập") {
+		t.Fatalf("must report already logged in, got %q", got)
+	}
+}
+
+func TestChangeUsernameInlineAndAsk(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-username")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "chưa đăng nhập") {
+		t.Fatalf("unlinked user must be told to log in, got %q", got)
+	}
+
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-username Tran Thi B")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Tran Thi B") {
+		t.Fatalf("inline rename must confirm, got %q", got)
+	}
+
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-username")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "tên hiển thị mới") {
+		t.Fatalf("must ask new name, got %q", got)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "Le Van C")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Le Van C") {
+		t.Fatalf("ask flow must confirm, got %q", got)
+	}
+	store.mu.Lock()
+	u := store.byEmail["user@example.com"]
+	store.mu.Unlock()
+	if u.Name != "Le Van C" {
+		t.Fatalf("name must be updated, got %q", u.Name)
+	}
+}
+
+func TestChangeEmailDuplicate(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-email new@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "new@example.com") {
+		t.Fatalf("email change must confirm, got %q", got)
+	}
+
+	// Tạo user thứ hai chiếm new2@example.com qua /sign-up trên chat khác.
+	_ = svc.HandleUpdate(ctx, bot, update(200, 43, "/sign-up"))
+	_ = svc.HandleUpdate(ctx, bot, update(200, 43, "Other"))
+	_ = svc.HandleUpdate(ctx, bot, update(200, 43, "other@example.com"))
+	_ = svc.HandleUpdate(ctx, bot, update(200, 43, "secret123"))
+
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-email other@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "đã được dùng") {
+		t.Fatalf("taken email must fail, got %q", got)
+	}
+}
+
+func TestChangePasswordSuccess(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-password")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "hiện tại") {
+		t.Fatalf("turn1 must ask current password, got %q", got)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "secret123")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "mới") {
+		t.Fatalf("turn2 must ask new password, got %q", got)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "newsecret1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "thành công") {
+		t.Fatalf("turn3 must report success, got %q", got)
+	}
+	// Mật khẩu mới phải đăng nhập được, mật khẩu cũ thì không.
+	fa := &fakeAuth{store: store}
+	if _, err := fa.Login(ctx, auth.LoginRequest{Email: "user@example.com", Password: "newsecret1"}); err != nil {
+		t.Fatalf("login with new password must work: %v", err)
+	}
+	if _, err := fa.Login(ctx, auth.LoginRequest{Email: "user@example.com", Password: "secret123"}); err == nil {
+		t.Fatal("old password must no longer work")
+	}
+}
+
+func TestChangePasswordWrongCurrent(t *testing.T) {
+	svc, repo, _, bot, store := setup()
+	ctx := context.Background()
+
+	linkSeed(ctx, t, repo, store, 42, "user@example.com")
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/change-password")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "wrongpass")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "chưa đúng") {
+		t.Fatalf("wrong current password must fail, got %q", got)
 	}
 }
