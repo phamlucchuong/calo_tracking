@@ -30,6 +30,12 @@ func (s *Server) SetupRoutes() {
 	profileGroup.GET("/me", s.profileHandler.GetMe)
 	profileGroup.PUT("/me", s.profileHandler.UpdateMe)
 
+	bodyGroup := v1.Group("/body", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	bodyGroup.POST("/measurements", s.bodyHandler.LogMeasurement)
+	bodyGroup.GET("/measurements", s.bodyHandler.ListMeasurements)
+	bodyGroup.GET("/latest", s.bodyHandler.GetLatest)
+	bodyGroup.GET("/trend", s.bodyHandler.GetTrend)
+
 	tgGroup := v1.Group("/telegram", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
 	tgGroup.POST("/link-code", s.tgHandler.CreateLinkCode)
 	tgGroup.GET("/account", s.tgHandler.GetAccount)
