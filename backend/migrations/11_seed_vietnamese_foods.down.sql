@@ -1,0 +1,1 @@
+DELETE FROM foods WHERE user_id IS NULL;

@@ -33,3 +33,9 @@ packages:
     interfaces:
       Repository:
       Service:
+
+  # Module 6: Nutrition (food/meal/water/targets)
+  chuongpl/calo-tracking/internal/features/nutrition:
+    interfaces:
+      Repository:
+      Service:
