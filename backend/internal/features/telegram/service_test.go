@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"chuongpl/calo-tracking/internal/feature/auth"
+	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
 	"chuongpl/calo-tracking/internal/pkg"
 	"chuongpl/calo-tracking/internal/platform/cache"
@@ -223,6 +224,86 @@ func (f *fakeCache) Exists(_ context.Context, k string) (bool, error) {
 	return ok, nil
 }
 
+type fakeIdentityRepo struct {
+	mu sync.Mutex
+	m  map[string]*identity.Identity // provider + "\x00" + external_user_id
+}
+
+func newFakeIdentityRepo() *fakeIdentityRepo {
+	return &fakeIdentityRepo{m: map[string]*identity.Identity{}}
+}
+
+func identityKey(provider identity.Provider, external string) string {
+	return provider.String() + "\x00" + external
+}
+
+func (f *fakeIdentityRepo) Create(_ context.Context, idn *identity.Identity) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := identityKey(identity.Provider(idn.Provider), idn.ExternalUserID)
+	if _, ok := f.m[k]; ok {
+		return errors.New("duplicate key value violates unique constraint")
+	}
+	if idn.ID == uuid.Nil {
+		idn.ID = uuid.New()
+	}
+	f.m[k] = idn
+	return nil
+}
+
+func (f *fakeIdentityRepo) GetByProviderExternal(_ context.Context, provider identity.Provider, external string) (*identity.Identity, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if idn, ok := f.m[identityKey(provider, external)]; ok {
+		return idn, nil
+	}
+	return nil, gorm.ErrRecordNotFound
+}
+
+func (f *fakeIdentityRepo) Update(_ context.Context, idn *identity.Identity) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := identityKey(identity.Provider(idn.Provider), idn.ExternalUserID)
+	if _, ok := f.m[k]; !ok {
+		return gorm.ErrRecordNotFound
+	}
+	f.m[k] = idn
+	return nil
+}
+
+func (f *fakeIdentityRepo) DeleteByProviderExternal(_ context.Context, provider identity.Provider, external string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := identityKey(provider, external)
+	if _, ok := f.m[k]; !ok {
+		return gorm.ErrRecordNotFound
+	}
+	delete(f.m, k)
+	return nil
+}
+
+func (f *fakeIdentityRepo) DeleteByUserIDProvider(_ context.Context, userID uuid.UUID, provider identity.Provider) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	found := false
+	for k, idn := range f.m {
+		if idn.UserID == userID && idn.Provider == provider.String() {
+			delete(f.m, k)
+			found = true
+		}
+	}
+	if !found {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+func (f *fakeIdentityRepo) get(provider identity.Provider, external string) *identity.Identity {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.m[identityKey(provider, external)]
+}
+
 type fakeBot struct {
 	mu   sync.Mutex
 	sent []string
@@ -328,13 +409,14 @@ func setupWithAssistant(asst Assistant, env string) (*service, *fakeRepo, *fakeC
 	}
 	store.add(&user.User{ID: uuid.New(), Name: "Seed", Email: "user@example.com", Password: string(hash)})
 	svc := &service{
-		repo:      repo,
-		cache:     c,
-		auth:      &fakeAuth{store: store},
-		users:     &fakeUserSvc{store: store},
-		env:       env,
-		assistant: asst,
-		log:       slog.Default(),
+		repo:       repo,
+		cache:      c,
+		auth:       &fakeAuth{store: store},
+		users:      &fakeUserSvc{store: store},
+		env:        env,
+		assistant:  asst,
+		identities: newFakeIdentityRepo(),
+		log:        slog.Default(),
 	}
 	return svc, repo, c, bot, store
 }
