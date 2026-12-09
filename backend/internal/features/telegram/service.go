@@ -62,6 +62,7 @@ var commands = []commandDef{
 	{name: "change-email", desc: "/change-email [email mới] — đổi email đăng nhập"},
 	{name: "change-password", desc: "/change-password — đổi mật khẩu"},
 	{name: "unlink", desc: "/unlink — hủy liên kết"},
+	{name: "readme", desc: "/readme — giới thiệu app và hướng dẫn sử dụng"},
 	{name: "tools", desc: "/tools — liệt kê các lệnh"},
 	{name: "help", desc: "/help — xem trợ giúp"},
 }
@@ -76,21 +77,30 @@ type Service interface {
 }
 
 type service struct {
-	repo  Repository
-	cache cache.Cache
-	auth  auth.Service
-	users user.Service
-	log   *slog.Logger
+	repo      Repository
+	cache     cache.Cache
+	auth      auth.Service
+	users     user.Service
+	env       string
+	assistant Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
+	log       *slog.Logger
 }
 
-func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, log *slog.Logger) Service {
+func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, env string, assistant Assistant, log *slog.Logger) Service {
 	return &service{
-		repo:  repo,
-		cache: cache,
-		auth:  authSvc,
-		users: userSvc,
-		log:   log,
+		repo:      repo,
+		cache:     cache,
+		auth:      authSvc,
+		users:     userSvc,
+		env:       env,
+		assistant: assistant,
+		log:       log,
 	}
+}
+
+// isDevEnv cho phép bot nhắn chi tiết lỗi vào chat ở môi trường phát triển.
+func (s *service) isDevEnv() bool {
+	return s.env == "dev" || s.env == "local"
 }
 
 func linkKey(code string) string { return linkKeyPrefix + code }
@@ -151,14 +161,74 @@ func (s *service) HandleUpdate(ctx context.Context, client BotClient, update Upd
 	if strings.HasPrefix(text, "/") {
 		// Lệnh luôn được ưu tiên: hủy flow dở dang rồi dispatch.
 		_ = s.clearFlowState(ctx, chatID)
-		return s.handleCommand(ctx, client, chatID, telegramID, username, text)
+		return s.runAndReport(ctx, client, chatID, func() error {
+			return s.handleCommand(ctx, client, chatID, telegramID, username, text)
+		})
 	}
 	if st, ok, err := s.getFlowState(ctx, chatID); err != nil {
-		return err
+		return s.reportError(ctx, client, chatID, err)
 	} else if ok {
-		return s.handleFlowStep(ctx, client, chatID, telegramID, username, text, st)
+		return s.runAndReport(ctx, client, chatID, func() error {
+			return s.handleFlowStep(ctx, client, chatID, telegramID, username, text, st)
+		})
 	}
-	return client.SendMessage(ctx, chatID, "Tôi chưa hiểu. Gõ /tools để xem các lệnh.")
+	return s.runAndReport(ctx, client, chatID, func() error {
+		return s.handleQuestion(ctx, client, chatID, telegramID, text)
+	})
+}
+
+// runAndReport chạy fn; lỗi hạ tầng thì log chi tiết và báo cho user một
+// tin nhắn (kèm detail khi ENVIRONMENT=dev), rồi nuốt lỗi để Telegram
+// không retry ồ ạt cùng một update.
+func (s *service) runAndReport(ctx context.Context, client BotClient, chatID int64, fn func() error) error {
+	if err := fn(); err != nil {
+		return s.reportError(ctx, client, chatID, err)
+	}
+	return nil
+}
+
+func (s *service) reportError(ctx context.Context, client BotClient, chatID int64, err error) error {
+	s.log.Error("telegram update failed", slog.String("error", err.Error()))
+	msg := "Đã có lỗi xảy ra, vui lòng thử lại sau."
+	if s.isDevEnv() {
+		msg = "Đã có lỗi xảy ra (dev): " + err.Error()
+	}
+	if sendErr := client.SendMessage(ctx, chatID, msg); sendErr != nil {
+		return sendErr
+	}
+	return nil
+}
+
+// handleQuestion xử lý text tự do:
+//  1. pre-gate: chưa đăng nhập thì yêu cầu login trước;
+//  2. LLM phân loại mức liên quan, chặn câu không liên quan;
+//  3. câu liên quan được LLM trả lời.
+func (s *service) handleQuestion(ctx context.Context, client BotClient, chatID, telegramID int64, text string) error {
+	if _, err := s.repo.GetByTelegramID(ctx, telegramID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return client.SendMessage(ctx, chatID, "Bạn cần đăng nhập trước khi hỏi đáp. Gõ /login, /sign-up hoặc /link <mã>.")
+		}
+		return err
+	}
+	if s.assistant == nil {
+		return client.SendMessage(ctx, chatID, "Tôi chưa hiểu. Gõ /tools để xem các lệnh.")
+	}
+	if n := len([]rune(text)); n > maxQuestionRunes {
+		return client.SendMessage(ctx, chatID, "Câu hỏi hơi dài, bạn rút gọn lại giúp mình nhé.")
+	}
+	sessionID := "tg:" + strconv.FormatInt(telegramID, 10)
+	related, err := s.assistant.ClassifyRelated(ctx, sessionID, text)
+	if err != nil {
+		return err
+	}
+	if !related {
+		return client.SendMessage(ctx, chatID, "Câu này chưa liên quan đến theo dõi calo. Bạn hỏi về món ăn, bữa ăn, cân nặng, dinh dưỡng hoặc cách dùng app nhé.")
+	}
+	answer, err := s.assistant.Answer(ctx, sessionID, text)
+	if err != nil {
+		return err
+	}
+	return client.SendMessage(ctx, chatID, answer)
 }
 
 func telegramIDOf(msg *Message) int64 {
@@ -219,6 +289,8 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 		return s.startChangePassword(ctx, client, chatID, telegramID)
 	case "tools":
 		return client.SendMessage(ctx, chatID, toolsText())
+	case "readme":
+		return client.SendMessage(ctx, chatID, readmeText)
 	case "help":
 		return client.SendMessage(ctx, chatID, helpText)
 	default:
@@ -321,8 +393,24 @@ const helpText = `Lệnh hỗ trợ:
 /change-email [email mới] — đổi email đăng nhập
 /change-password — đổi mật khẩu
 /unlink — hủy liên kết
+/readme — giới thiệu app và hướng dẫn sử dụng
 /tools — liệt kê các lệnh
 /help — xem trợ giúp`
+
+// readmeText chỉ mô tả nghiệp vụ cho người dùng, không nhắc gì về cách
+// bot xử lý bên trong.
+const readmeText = `Calo Tracking — trợ lý theo dõi calo qua Telegram.
+
+App giúp bạn ghi nhận món ăn theo bữa, tổng hợp calo nạp vào mỗi ngày và theo dõi cân nặng, từ đó điều chỉnh ăn uống hợp lý hơn.
+
+Cách dùng bot:
+1. Bắt đầu với /start. Liên kết tài khoản bằng 1 trong 3 cách: /login (đã có tài khoản), /sign-up (tạo mới), /link <mã> (lấy mã trong app).
+2. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng — bot trả lời sau khi bạn đã đăng nhập.
+3. Đổi thông tin khi cần: /change-username, /change-email, /change-password.
+4. Xong việc: /logout để đăng xuất.
+5. Xem lại lệnh bất cứ lúc nào: /tools. Trợ giúp nhanh: /help.
+
+Lưu ý: hãy chat 1-1 với bot, không chia sẻ mật khẩu cho ai. Mỗi phiên nhập liệu chỉ hiệu lực vài phút, hết hạn thì gõ lại lệnh từ đầu.`
 
 // flowState là trạng thái nhiều-turn của các lệnh tương tác, lưu trong
 // Redis theo chat. Flow/step xác định handler tiếp theo trong handleFlowStep.
