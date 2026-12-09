@@ -26,6 +26,10 @@ func (s *Server) SetupRoutes() {
 	userGroup.PUT("/:id", s.userHandler.UpdateUser)
 	userGroup.DELETE("/:id", s.userHandler.DeleteUser)
 
+	profileGroup := v1.Group("/profiles", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	profileGroup.GET("/me", s.profileHandler.GetMe)
+	profileGroup.PUT("/me", s.profileHandler.UpdateMe)
+
 	tgGroup := v1.Group("/telegram", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
 	tgGroup.POST("/link-code", s.tgHandler.CreateLinkCode)
 	tgGroup.GET("/account", s.tgHandler.GetAccount)

@@ -21,3 +21,9 @@ packages:
     interfaces:
       Repository:
       Service:
+
+  # Module 4: Profile (P0: hồ sơ + TDEE)
+  chuongpl/calo-tracking/internal/features/profile:
+    interfaces:
+      Repository:
+      Service:
