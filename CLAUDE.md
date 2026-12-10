@@ -12,29 +12,43 @@ Money features (wallet/transaction/txcategory) were intentionally NOT ported —
 new calo domain (food/meal/...) will grow on this frame.
 
 Monorepo: `backend/` (Go API), `frontend/` (React + Vite), `mcp-server/`
-(FastAPI + Claude Agent SDK), `scripts/bootstrap.sh` (dev setup),
-`docker-compose.yaml` (Postgres + Redis).
+(FastAPI + Claude Agent SDK), `scripts/setup-local.sh` (dev setup),
+`docker-compose.yaml` (Postgres + Redis). Root `package.json` holds the
+npm orchestration scripts (à la axgroup-ai-ad-system: `npm run dev`,
+`npm test`, `npm run db:*`) — no Makefile.
 
 ## Common commands
 
 ```bash
-make init                              # one-shot setup: install deps, copy env templates
-docker compose -f docker-compose.yaml up -d   # start Postgres + Redis
-docker compose -f docker-compose.yaml ps      # check service health
+npm run setup                          # one-shot: env files, deps, docker DB, migrate+seed
+npm run dc:up                          # start Postgres + Redis
+npm run dc:ps                          # check service health
 
-# Backend (run from repo root — Makefile cd's into backend/)
-make run-be                            # go run ./cmd/server/main.go on :8080
+# Backend (npm scripts cd into backend/ for you)
+npm run dev:backend                    # go run ./cmd/server/main.go on :8080
 cd backend && go build ./...           # compile check
-cd backend && go test ./...            # unit tests
+
+# DB (dev database; migrate CLI auto-falls back to docker if not installed)
+npm run db:migrate                      # apply pending migrations (+ seeds)
+npm run db:status                       # current schema version
+npm run db:new                           # scaffold a new migration pair
+
+# Tests — auto-reset the DEDICATED test DB first (clear + migrate + reseed),
+# never the dev DB (same convention as axgroup-ai-ad-system)
+npm test                                 # reset calo_tracking_test + go test + pytest + lint
+npm run test:backend                     # go test only (no DB reset)
+npm run test:mcp                         # pytest only (no DB reset)
 
 # MCP
-make mcp-dev                           # uvicorn on :8001
-make mcp-test                          # pytest
+npm run dev:mcp                          # uvicorn on :8001
 
 # Frontend
-cd frontend && pnpm dev                # Vite dev server on :3000
+npm run dev:frontend                     # Vite dev server on :3000 (predev kills ports)
 cd frontend && pnpm build              # tsc + vite build
 cd frontend && pnpm lint               # eslint
+
+# Everything at once (backend + frontend + mcp, like `npm run dev` in augue)
+npm run dev
 ```
 
 Verify backend health:
@@ -48,7 +62,7 @@ curl http://localhost:8080/health      # → {"status":"healthy"}
 
 Layered by concern under `internal/`:
 
-- **`config/`** — Viper-backed. Reads `backend/.env` (relative path, so `go run` must happen with `backend/` as cwd; `make run-be` handles this). Missing `.env` falls back to `SetDefault`.
+- **`config/`** — Viper-backed. Reads `backend/.env` (relative path, so `go run` must happen with `backend/` as cwd; `npm run dev:backend` handles this). Missing `.env` falls back to `SetDefault`.
 - **`logger/`** — slog wrapper. `development` env → Info level; anything else → Debug + source location, both as JSON.
 - **`platform/db/`** — `NewGormConfig` connects to Postgres with `sslmode=disable` (10 open / 5 idle). `IsUniqueViolation` maps PG 23505. `UnitOfWork.Do` wraps `gorm.Transaction`.
 - **`platform/cache/`** — `NewRedisClient` + `Cache` interface (`Get/Set/Delete/Exists`, `ErrCacheMiss`).
@@ -62,7 +76,8 @@ Layered by concern under `internal/`:
 
 - **Postgres env var naming**: image-native `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (so docker-compose `env_file` works without a mapping block). `POSTGRESQL_PORT` is the only `POSTGRESQL_*` name kept, used by both compose and Go DSN.
 - **Echo v5**: signature is `func(c *echo.Context) error` (note `*echo.Context`). Use `pkg.JSON*` helpers — don't `c.JSON(...)` directly.
-- **`make run-be` must cd into `backend/`**, because Viper's `SetConfigFile(".env")` is relative to cwd.
+- **`npm run dev:*` must cd into the package dir**, because Viper's `SetConfigFile(".env")` is relative to cwd.
+- **Tests run against the dedicated `calo_tracking_test` DB, never the dev DB**: `scripts/test.sh` / `db.sh reset` wipe the target (`down -all`) before re-migrating + reseeding. Same rule as axgroup-ai-ad-system.
 - **No Co-Authored-By trailer in commits** — when asked to commit, omit the trailer.
 - **Never push without an explicit ask** — `git push` only on "push" / "commit and push" / "push lên remote". Bare "commit" = local-only.
 - **Ask when ambiguous** — if a request has multiple valid interpretations where the choice changes the outcome, ask first instead of guessing.
@@ -70,7 +85,7 @@ Layered by concern under `internal/`:
 
 ## Things that are easy to miss
 
-- `backend/.env` is gitignored; only `.env.example` is tracked. `bootstrap.sh` copies one from the other.
+- `backend/.env` is gitignored; only `.env.example` is tracked. `setup-local.sh` copies one from the other.
 - `gen-feature` scaffolds into `backend/internal/features/<name>` (plural) while identity lives under `feature/` (singular) — keep that split.
 - The frontend is still the Vite starter template — real calo UI hasn't started.
 - Telegram is webhook-only (no polling). Local testing needs a public tunnel (e.g. `cloudflared tunnel --url http://localhost:8080`) + `TELEGRAM_WEBHOOK_URL=https://<host>/api/v1/telegram/webhook`.

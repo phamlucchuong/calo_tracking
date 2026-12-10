@@ -1,0 +1,50 @@
+{
+  "name": "calo-tracking",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Calo Tracking - monorepo orchestration scripts (backend Go + mcp-server Python + frontend React)",
+  "scripts": {
+    "predev": "npm run kill-ports",
+    "dev": "npm-run-all --parallel dev:*",
+    "dev:backend": "cd backend && go run ./cmd/server/main.go",
+    "dev:frontend": "cd frontend && pnpm dev",
+    "dev:mcp": "cd mcp-server && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload",
+    "kill-ports": "lsof -ti:3000,8001,8080 | xargs kill -9 2>/dev/null || true",
+    "setup": "bash scripts/setup-local.sh",
+    "install:frontend": "cd frontend && pnpm install",
+    "dc:up": "docker compose -f docker-compose.yaml up -d",
+    "dc:down": "docker compose -f docker-compose.yaml down",
+    "dc:restart": "docker compose -f docker-compose.yaml down && docker compose -f docker-compose.yaml up -d",
+    "dc:logs": "docker compose -f docker-compose.yaml logs -f",
+    "dc:ps": "docker compose -f docker-compose.yaml ps",
+    "dc:build": "docker compose -f docker-compose.yaml build",
+    "deploy": "bash scripts/deploy.sh",
+    "deploy:check": "bash scripts/deploy.sh --check-only",
+    "prod:config": "docker compose -f docker-compose.prod.yaml config > /dev/null",
+    "prod:build": "docker compose -f docker-compose.prod.yaml build",
+    "prod:ps": "docker compose -f docker-compose.prod.yaml ps",
+    "prod:logs": "docker compose -f docker-compose.prod.yaml logs -f",
+    "backup": "bash scripts/backup.sh",
+    "gen-feature": "bash scripts/gen-feature.sh",
+    "mcp:init": "cd mcp-server && python3 -m venv .venv && .venv/bin/pip install -e \".[dev]\"",
+    "db:migrate": "bash scripts/db.sh up",
+    "db:down": "bash scripts/db.sh down",
+    "db:reset": "bash scripts/db.sh reset",
+    "db:status": "bash scripts/db.sh version",
+    "db:new": "bash scripts/db.sh create",
+    "test": "bash scripts/test.sh",
+    "test:backend": "cd backend && go test ./... -count=1",
+    "test:mcp": "cd mcp-server && .venv/bin/python -m pytest -q",
+    "test:frontend": "cd frontend && pnpm lint"
+  },
+  "keywords": [
+    "calorie-tracking",
+    "go",
+    "fastapi",
+    "react"
+  ],
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "npm-run-all": "^4.1.5"
+  }
+}

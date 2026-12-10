@@ -62,6 +62,9 @@ frontend/dist/
 frontend/dist-ssr/
 frontend/*.local
 
+# ─── Root npm orchestration ──────────────────────────────────────
+node_modules/
+
 # ─── mcp-server (Python) ─────────────────────────────────────────
 mcp-server/node_modules/
 mcp-server/dist/

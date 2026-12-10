@@ -32,7 +32,7 @@ cp .env.example .env   # set BACKEND_URL + OPENCODE_API_KEY
 BACKEND_URL=http://localhost:8080 OPENCODE_API_KEY=oc_sk_... .venv/bin/uvicorn app.main:app --port 8001
 ```
 
-Backend must be running (`make run-be`). Log in via the app to get a JWT,
+Backend must be running (`npm run dev:backend`). Log in via the app to get a JWT,
 then:
 
 ```bash
