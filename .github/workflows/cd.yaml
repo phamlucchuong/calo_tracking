@@ -1,0 +1,30 @@
+name: CD
+
+# EC2 prod-stack validation. On every push to main: validate
+# `docker-compose.prod.yaml` and build all prod images (the backend build
+# also runs `go test ./...` inside its Dockerfile, so a broken backend
+# fails here before anyone deploys).
+#
+# Rollout to EC2 stays explicit on the server (see deploy/README.md):
+#   bash scripts/deploy.sh --pull --yes
+# Add an SSH-deploy job here once EC2_HOST / EC2_SSH_KEY secrets exist.
+
+"on":
+  push:
+    branches: [main]
+
+jobs:
+  prod-images:
+    name: prod images (compose validate + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate prod compose file
+        run: docker compose -f docker-compose.prod.yaml config > /dev/null
+
+      - name: Build backend image
+        run: docker build ./backend
+
+      - name: Build mcp-server image
+        run: docker build ./mcp-server

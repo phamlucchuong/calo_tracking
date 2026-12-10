@@ -7,7 +7,7 @@ from app.main import app
 
 @pytest.fixture()
 def client(monkeypatch):
-    async def fake_run_chat(backend, token, message):
+    async def fake_run_chat(backend, token, message, **kwargs):
         assert token == "tok"
         return {"reply": f"echo:{message}"}
 

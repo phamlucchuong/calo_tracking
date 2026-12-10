@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -95,17 +94,10 @@ func (h *Handler) GetAccount(c *echo.Context) error {
 }
 
 // Webhook receives Bot API updates POSTed by Telegram. It is intentionally
-// public (no JWT): the caller is Telegram, not the user, and authenticity
-// comes from the secret-token header registered at setWebhook time.
+// public (no JWT): the caller is Telegram, not the user. Authenticity comes
+// from VerifyWebhookSecret + RequireIdentity middlewares on this route.
 // POST /api/v1/telegram/webhook
 func (h *Handler) Webhook(c *echo.Context) error {
-	if secret := h.cfg.TelegramWebhookSecret; secret != "" {
-		got := c.Request().Header.Get(telegramSecretHeader)
-		if subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
-			return pkg.JSONError(c, http.StatusUnauthorized, pkg.CodeUnauthorized, "unauthorized")
-		}
-	}
-
 	var update Update
 	if err := c.Bind(&update); err != nil {
 		return pkg.JSONError(c, http.StatusBadRequest, pkg.CodeBadRequest, "invalid request data")

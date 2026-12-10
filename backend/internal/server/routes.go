@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"chuongpl/calo-tracking/internal/feature/auth"
+	"chuongpl/calo-tracking/internal/features/telegram"
 
 	"github.com/labstack/echo/v5"
 )
@@ -25,14 +26,42 @@ func (s *Server) SetupRoutes() {
 	userGroup.PUT("/:id", s.userHandler.UpdateUser)
 	userGroup.DELETE("/:id", s.userHandler.DeleteUser)
 
+	profileGroup := v1.Group("/profiles", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	profileGroup.GET("/me", s.profileHandler.GetMe)
+	profileGroup.PUT("/me", s.profileHandler.UpdateMe)
+
+	bodyGroup := v1.Group("/body", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	bodyGroup.POST("/measurements", s.bodyHandler.LogMeasurement)
+	bodyGroup.GET("/measurements", s.bodyHandler.ListMeasurements)
+	bodyGroup.GET("/latest", s.bodyHandler.GetLatest)
+	bodyGroup.GET("/trend", s.bodyHandler.GetTrend)
+
+	nutritionGroup := v1.Group("/nutrition", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	nutritionGroup.GET("/foods", s.nutritionHandler.SearchFoods)
+	nutritionGroup.POST("/foods", s.nutritionHandler.CreateFood)
+	nutritionGroup.PUT("/foods/:id", s.nutritionHandler.UpdateFood)
+	nutritionGroup.DELETE("/foods/:id", s.nutritionHandler.DeleteFood)
+	nutritionGroup.POST("/meals", s.nutritionHandler.LogMeal)
+	nutritionGroup.GET("/meals", s.nutritionHandler.ListMeals)
+	nutritionGroup.DELETE("/meals/:id", s.nutritionHandler.DeleteMeal)
+	nutritionGroup.POST("/water", s.nutritionHandler.LogWater)
+	nutritionGroup.GET("/water", s.nutritionHandler.ListWater)
+	nutritionGroup.GET("/targets", s.nutritionHandler.GetTargets)
+	nutritionGroup.PUT("/targets", s.nutritionHandler.UpsertTarget)
+	nutritionGroup.GET("/summary", s.nutritionHandler.GetSummary)
+
 	tgGroup := v1.Group("/telegram", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
 	tgGroup.POST("/link-code", s.tgHandler.CreateLinkCode)
 	tgGroup.GET("/account", s.tgHandler.GetAccount)
 	tgGroup.DELETE("/account", s.tgHandler.Unlink)
 
 	// Public: called by Telegram servers, not by users. Authenticity comes
-	// from the secret-token header, not JWT (see Handler.Webhook).
-	v1.POST("/telegram/webhook", s.tgHandler.Webhook)
+	// from the middleware chain (secret token, then external identity),
+	// not JWT (see Handler.Webhook).
+	v1.POST("/telegram/webhook", s.tgHandler.Webhook,
+		telegram.VerifyWebhookSecret(s.cfg.TelegramWebhookSecret),
+		telegram.RequireIdentity(s.identityRepo, s.userService, s.log),
+	)
 }
 
 func (s *Server) healthCheck(c *echo.Context) error {

@@ -21,3 +21,21 @@ packages:
     interfaces:
       Repository:
       Service:
+
+  # Module 4: Profile (P0: hồ sơ + TDEE)
+  chuongpl/calo-tracking/internal/features/profile:
+    interfaces:
+      Repository:
+      Service:
+
+  # Module 5: Body (chỉ số cơ thể theo thời gian)
+  chuongpl/calo-tracking/internal/features/body:
+    interfaces:
+      Repository:
+      Service:
+
+  # Module 6: Nutrition (food/meal/water/targets)
+  chuongpl/calo-tracking/internal/features/nutrition:
+    interfaces:
+      Repository:
+      Service:

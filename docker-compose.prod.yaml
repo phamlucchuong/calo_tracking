@@ -1,3 +1,22 @@
+---
+# Prod stack for a single EC2 instance (see deploy/README.md).
+# postgres + redis (internal only) + migrate (one-shot) + backend +
+# mcp-server + caddy (:80/:443, single public entrypoint for the API plane).
+# The web frontend lives on S3 + CloudFront, outside this stack.
+#
+# Pinning `name` keeps volume/network names stable regardless of the
+# directory the repo is cloned into (backup script relies on the
+# *_postgresql_data / *_redis_data suffixes).
+
+name: calo_tracking
+
+# Unbounded json-file logs fill small EC2 disks; cap every service.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgresql:
     image: postgres:16-alpine
@@ -14,6 +33,7 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - backend-net
 
@@ -30,6 +50,7 @@ services:
       timeout: 5s
       retries: 3
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - backend-net
 
@@ -41,6 +62,11 @@ services:
     depends_on:
       postgresql:
         condition: service_healthy
+    # Pinned for clarity (run-migrate.sh hardcodes postgresql:5432):
+    # ignores any dev host-mapping (e.g. 5434) leaking from backend/.env.
+    environment:
+      POSTGRES_HOST: postgresql
+      POSTGRESQL_PORT: "5432"
     env_file:
       - backend/.env
     volumes:
@@ -48,6 +74,7 @@ services:
       - ./deploy/migrate.sh:/run-migrate.sh:ro
     entrypoint: ["sh", "/run-migrate.sh"]
     restart: "no"
+    logging: *default-logging
     networks:
       - backend-net
 
@@ -59,9 +86,14 @@ services:
     container_name: backend
     # Override hosts so the backend reaches siblings via the compose
     # network DNS names rather than localhost.
+    # POSTGRESQL_PORT/REDIS_PORT are pinned to the INTERNAL ports on
+    # purpose: backend/.env may carry a dev host-mapping (e.g. 5434)
+    # which does not exist inside the compose network (always 5432/6379).
     environment:
       POSTGRES_HOST: postgresql
+      POSTGRESQL_PORT: "5432"
       REDIS_HOST: redis
+      REDIS_PORT: "6379"
       ENVIRONMENT: production
       PORT: "8080"
     env_file:
@@ -82,6 +114,7 @@ services:
       retries: 3
       start_period: 20s
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - backend-net
 
@@ -108,12 +141,13 @@ services:
       retries: 3
       start_period: 30s
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - backend-net
 
   # Single public entrypoint: 80/443 only. Caddy gets automatic HTTPS
   # when SITE_ADDRESS is a real domain (e.g. calo.example.com).
-  # For IP-only EC2 without a domain, leave SITE_ADDRESS empty to serve plain HTTP on :80.
+  # For IP-only EC2 without a domain, SITE_ADDRESS=:80 serves plain HTTP.
   caddy:
     image: caddy:2-alpine
     container_name: caddy
@@ -124,12 +158,13 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      SITE_ADDRESS: ${SITE_ADDRESS:-}
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - backend-net
 

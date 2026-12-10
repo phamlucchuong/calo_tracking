@@ -3,7 +3,7 @@
 Core functions talk to the Go backend and are shared by two surfaces:
 - the FastAPI-mounted MCP server below (external MCP clients), where the
   backend JWT travels as an explicit ``token`` argument;
-- the Claude Agent brain in agent.py, which binds the token in a closure
+- the agent brain in agent.py, which binds the token in a closure
   per chat request so the model never sees it.
 
 Domain tools (food, meal, weight, ...) sẽ được thêm vào đây khi backend

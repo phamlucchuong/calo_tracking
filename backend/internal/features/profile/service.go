@@ -1,0 +1,153 @@
+package profile
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"chuongpl/calo-tracking/internal/pkg"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+)
+
+var (
+	ErrProfileNotFound  = errors.New("profile not found")
+	ErrInvalidBirthdate = errors.New("invalid birthdate")
+)
+
+type Service interface {
+	Get(ctx context.Context, userID uuid.UUID) (*ProfileResponse, error)
+	Upsert(ctx context.Context, userID uuid.UUID, req UpdateProfileRequest) (*ProfileResponse, error)
+}
+
+type service struct {
+	repo Repository
+	log  *slog.Logger
+	now  func() time.Time
+}
+
+func NewService(repo Repository, log *slog.Logger) Service {
+	return &service{repo: repo, log: log, now: time.Now}
+}
+
+func (s *service) Get(ctx context.Context, userID uuid.UUID) (*ProfileResponse, error) {
+	p, err := s.repo.GetByUserID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProfileNotFound
+		}
+		return nil, err
+	}
+	return toResponse(p, s.now().UTC()), nil
+}
+
+func (s *service) Upsert(ctx context.Context, userID uuid.UUID, req UpdateProfileRequest) (*ProfileResponse, error) {
+	p, err := s.repo.GetByUserID(ctx, userID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if p == nil {
+		p = &UserProfile{
+			UserID:        userID,
+			ActivityLevel: pkg.ActivityModerate,
+			GoalType:      pkg.GoalMaintain,
+			WeeklyRateKg:  0.5,
+		}
+	}
+
+	if req.Sex != nil {
+		p.Sex = req.Sex
+	}
+	if req.Birthdate != nil {
+		bd, err := time.Parse("2006-01-02", *req.Birthdate)
+		if err != nil {
+			return nil, ErrInvalidBirthdate
+		}
+		now := s.now().UTC()
+		if bd.After(now) {
+			return nil, ErrInvalidBirthdate
+		}
+		age := pkg.CalcAge(bd, now)
+		if age < 10 || age > 100 {
+			return nil, ErrInvalidBirthdate
+		}
+		// Chuẩn hoá về UTC midnight để cột DATE ổn định.
+		norm := time.Date(bd.Year(), bd.Month(), bd.Day(), 0, 0, 0, 0, time.UTC)
+		p.Birthdate = &norm
+	}
+	if req.WeightKg != nil {
+		p.WeightKg = req.WeightKg
+	}
+	if req.HeightCm != nil {
+		p.HeightCm = req.HeightCm
+	}
+	if req.ActivityLevel != nil {
+		p.ActivityLevel = *req.ActivityLevel
+	}
+	if req.GoalType != nil {
+		p.GoalType = *req.GoalType
+	}
+	if req.TargetWeightKg != nil {
+		p.TargetWeightKg = req.TargetWeightKg
+	}
+	if req.WeeklyRateKg != nil {
+		p.WeeklyRateKg = *req.WeeklyRateKg
+	}
+
+	now := s.now().UTC()
+	if p.OnboardedAt == nil && p.Sex != nil && p.Birthdate != nil && p.WeightKg != nil && p.HeightCm != nil {
+		p.OnboardedAt = &now
+	}
+
+	saved, err := s.repo.Upsert(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return toResponse(saved, now), nil
+}
+
+func toResponse(p *UserProfile, now time.Time) *ProfileResponse {
+	resp := &ProfileResponse{
+		UserID:         p.UserID,
+		Sex:            p.Sex,
+		WeightKg:       p.WeightKg,
+		HeightCm:       p.HeightCm,
+		ActivityLevel:  p.ActivityLevel,
+		GoalType:       p.GoalType,
+		TargetWeightKg: p.TargetWeightKg,
+		WeeklyRateKg:   p.WeeklyRateKg,
+		Onboarded:      p.OnboardedAt != nil,
+	}
+	if p.Birthdate != nil {
+		s := p.Birthdate.UTC().Format("2006-01-02")
+		resp.Birthdate = &s
+	}
+
+	// Chỉ tính targets khi đủ 4 mảnh: sex, tuổi, cân, cao.
+	if p.Sex == nil || p.Birthdate == nil || p.WeightKg == nil || p.HeightCm == nil {
+		return resp
+	}
+	sex := *p.Sex
+	age := pkg.CalcAge(*p.Birthdate, now)
+	if age <= 0 {
+		return resp
+	}
+	w, h := *p.WeightKg, *p.HeightCm
+	bmr := pkg.BMRBySex(w, h, age, sex)
+	tdee := pkg.TDEE(bmr, p.ActivityLevel)
+	cal := pkg.CalorieTarget(tdee, p.GoalType, p.WeeklyRateKg)
+	pro, fat, carb := pkg.MacroTargets(w, cal, p.GoalType)
+	resp.Targets = &TargetsResponse{
+		Age:           age,
+		BMI:           pkg.BMI(w, h),
+		BMR:           bmr,
+		TDEE:          tdee,
+		CalorieTarget: cal,
+		ProteinG:      pro,
+		FatG:          fat,
+		CarbG:         carb,
+	}
+	return resp
+}
