@@ -1,17 +1,32 @@
 # Calo Tracking prod reverse proxy (single EC2).
 #
 # SITE_ADDRESS comes from the caddy service environment in
-# docker-compose.prod.yaml (host ${SITE_ADDRESS:-}).
+# docker-compose.prod.yaml (host ${SITE_ADDRESS:-:80}).
 #   - With a domain:  SITE_ADDRESS=calo.example.com  -> Caddy serves
 #     https://calo.example.com with automatic Let's Encrypt TLS.
-#   - IP-only EC2:    SITE_ADDRESS unset/empty          -> plain HTTP on :80.
+#   - IP-only EC2:    SITE_ADDRESS=:80 (default)      -> plain HTTP on :80.
 #
-# Backend health:  GET /health          -> backend:8080
-# Backend API:     /api/*               -> backend:8080
-# MCP + agent:     /mcp*, POST /chat    -> mcp-server:8001
+# Routing (single public entrypoint for the API plane):
+#   GET /health, /api/*  -> backend:8080
+#   /mcp*, POST /chat    -> mcp-server:8001
+# NOTE: the web frontend is hosted on S3 + CloudFront (not in this
+# compose stack). Point its VITE_API_URL at this host (e.g.
+# https://calo.example.com) and add the CloudFront domain to the
+# backend ALLOWED_ORIGINS.
 
-{$SITE_ADDRESS::80} {
+{$SITE_ADDRESS} {
 	encode gzip
+
+	log
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# HSTS only takes effect over HTTPS; harmless on plain-HTTP IP-only hosts.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
 
 	handle /health {
 		reverse_proxy backend:8080

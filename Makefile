@@ -49,6 +49,21 @@ deploy-prod:
 deploy-check:
 	bash scripts/deploy.sh --check-only
 
+prod-config:
+	docker compose -f docker-compose.prod.yaml config > /dev/null
+
+prod-build:
+	docker compose -f docker-compose.prod.yaml build
+
+prod-ps:
+	docker compose -f docker-compose.prod.yaml ps
+
+prod-logs:
+	docker compose -f docker-compose.prod.yaml logs -f
+
+backup:
+	bash scripts/backup.sh
+
 run-be:
 	cd backend && go run ./cmd/server/main.go
 

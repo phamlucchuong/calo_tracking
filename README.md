@@ -27,7 +27,10 @@ sẽ phát triển trên khung này.
 - **Python FastAPI** — MCP endpoint + Claude Agent brain
 
 ### Infrastructure
-- **Docker Compose** — spins up PostgreSQL + Redis
+- **Docker Compose** — spins up PostgreSQL + Redis (dev: `docker-compose.yaml`)
+- **Prod (EC2)** — `docker-compose.prod.yaml`: API plane
+  (postgres/redis/migrate/backend/mcp-server/caddy `:80/:443` + auto-TLS);
+  web frontend deploy lên S3 + CloudFront (xem `deploy/README.md`)
 
 ## Directory Structure
 

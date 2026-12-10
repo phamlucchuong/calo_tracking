@@ -30,10 +30,13 @@ backend/server.exe
 !.env.example
 backend/.env
 backend/.env.*
-!.env.example
+!backend/.env.example
 frontend/.env
 frontend/.env.*
-!.env.example
+!frontend/.env.example
+mcp-server/.env
+mcp-server/.env.*
+!mcp-server/.env.example
 
 # ─── Logs ────────────────────────────────────────────────────────
 *.log

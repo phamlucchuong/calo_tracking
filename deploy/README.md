@@ -1,7 +1,11 @@
 # Deploy prod lên EC2 (single instance, Docker Compose)
 
-Stack: `docker-compose.prod.yaml` — `postgresql` + `redis` (internal only)
-+ `migrate` (chạy 1 lần) + `backend` + `mcp-server` + `caddy` (`:80/:443`).
+Stack API: `docker-compose.prod.yaml` — `postgresql` + `redis` (internal
+only) + `migrate` (chạy 1 lần) + `backend` + `mcp-server` + `caddy`
+(`:80/:443`, single public entrypoint cho API).
+
+> Web frontend KHÔNG nằm trong stack này — deploy lên S3 + CloudFront
+> (xem mục "Frontend (S3 + CloudFront)" bên dưới).
 
 ## 0. Yêu cầu
 
@@ -51,7 +55,9 @@ JWT_ACCESS_SECRET=<openssl rand -hex 32>
 JWT_REFRESH_SECRET=<openssl rand -hex 32, khác access>
 ACCESS_TOKEN_EXPIRATION=5
 REFRESH_TOKEN_EXPIRATION=1440
-ALLOWED_ORIGINS=https://<domain-của-bạn>
+ALLOWED_ORIGINS=https://<cloudfront-domain-của-bạn>
+# Có thể nhiều origin, phân tách bằng dấu phẩy (không khoảng trắng):
+# ALLOWED_ORIGINS=https://d1234.cloudfront.net,https://calo.example.com
 # Webhook-only bot (không long-polling): Telegram gọi ngược vào URL công khai.
 # Trên EC2 có domain: https://<domain>/api/v1/telegram/webhook
 TELEGRAM_ENABLED=false
@@ -61,8 +67,10 @@ TELEGRAM_WEBHOOK_SECRET=<openssl rand -hex 32>
 TELEGRAM_API_BASE=https://api.telegram.org
 ```
 
-Lưu ý: `POSTGRES_HOST/REDIS_HOST` trong file này chỉ dùng cho lệnh local;
-container `backend` đã override thành `postgresql`/`redis` trong compose.
+Lưu ý: `POSTGRES_HOST/REDIS_HOST` và `POSTGRESQL_PORT/REDIS_PORT` trong file
+này chỉ dùng cho lệnh local; container `backend` đã override thành
+`postgresql:5432`/`redis:6379` trong compose (kể cả khi local bạn map
+`POSTGRESQL_PORT=5434` ở máy dev thì trong compose vẫn luôn là 5432).
 
 Tạo secret nhanh: `openssl rand -hex 32`.
 
@@ -89,11 +97,31 @@ riêng `POST /chat` trả `502`.
 
 ```bash
 export SITE_ADDRESS=calo.example.com   # có domain -> Caddy tự HTTPS
-# export SITE_ADDRESS=                  # IP-only -> HTTP :80
+# export SITE_ADDRESS=:80               # IP-only -> HTTP :80 (mặc định)
 ```
 
-Hoặc ghi vào file `.env` ở repo root: `SITE_ADDRESS=calo.example.com`
-(compose đọc `${SITE_ADDRESS}` từ root `.env`/shell).
+Hoặc ghi vào file `.env` ở repo root (có mẫu `.env.example`):
+`SITE_ADDRESS=calo.example.com`. Cả `docker compose` và
+`scripts/deploy.sh` đều đọc root `.env` này (thứ tự ưu tiên của script:
+cờ `--site-address` > biến shell > root `.env` > mặc định `:80`).
+
+## 3b. Frontend (S3 + CloudFront, ngoài compose stack)
+
+Frontend không chạy trên EC2. Quy trình:
+
+```bash
+cd frontend
+VITE_API_URL=https://<domain-api-của-bạn> pnpm build   # trỏ về EC2/Caddy
+aws s3 sync dist/ s3://<bucket-của-bạn>/ --delete
+aws cloudfront create-invalidation --distribution-id <id> --paths '/*'
+```
+
+Yêu cầu phía backend (đã chuẩn bị trong stack này):
+
+- `ALLOWED_ORIGINS` trong `backend/.env` phải chứa domain CloudFront
+  (ví dụ `https://d1234.cloudfront.net`), nếu không browser chặn CORS.
+- API luôn cùng origin path: `/api/*`, `/health`, `/mcp*`, `/chat`
+  đều đi qua Caddy trên cùng host API.
 
 ## 4. Chạy (dùng script tự động — khuyến nghị)
 
@@ -135,9 +163,11 @@ curl -s https://<domain>/mcp/ -o /dev/null -w "%{http_code}\n"  # MCP endpoint
 
 - Update code: `git pull && docker compose -f docker-compose.prod.yaml up -d --build`
   (`migrate` tự chạy lại, idempotent).
-- Backup DB: `docker run --rm -v calo_tracking_postgresql_data:/data -v $PWD:/bak alpine tar czf /bak/pg-$(date +%F).tgz /data`
-  (lên lịch cron + copy ra S3/EBS snapshot).
-- Logs: `docker compose -f docker-compose.prod.yaml logs --tail=200 backend|mcp-server|caddy`.
+- Backup DB + volumes: `bash scripts/backup.sh` (lưu vào `./backups/`,
+  giữ 7 bản mới nhất mỗi volume; đổi qua `BACKUP_DIR=`/`BACKUP_KEEP=` khi
+  cần). Lên lịch cron + copy `./backups` ra S3/EBS snapshot.
+- Logs: `docker compose -f docker-compose.prod.yaml logs --tail=200 backend|mcp-server|caddy`
+  (mỗi service đã giới hạn log `10m x 3 files` để khỏi đầy disk EC2).
 - Restart: `docker compose -f docker-compose.prod.yaml restart backend`.
 
 ## 6. Sự cố thường gặp
@@ -146,7 +176,7 @@ curl -s https://<domain>/mcp/ -o /dev/null -w "%{http_code}\n"  # MCP endpoint
 |---|---|
 | `backend` unhealthy | `docker logs backend`; kiểm tra `backend/.env` sai pass DB, hoặc `migrate` chưa `service_completed_successfully` |
 | `migrate` exit != 0 | sai `POSTGRES_USER/PASSWORD/DB`; sửa `backend/.env` rồi `up -d --build` |
-| Caddy không có TLS | `SITE_ADDRESS` chưa phải domain trỏ đúng IP; port 80 phải mở để Let's Encrypt verify |
-| 401/CORS từ web | `ALLOWED_ORIGINS` phải là `https://<domain>` chính xác, không trailing slash |
+| Caddy không có TLS | `SITE_ADDRESS` chưa phải domain trỏ đúng IP; port 80 phải mở để Let's Encrypt verify. IP-only (`:80`) thì chỉ có HTTP — cookie Secure sẽ không lưu, dùng domain + TLS |
+| 401/CORS từ web | `ALLOWED_ORIGINS` phải chứa domain CloudFront (`https://d1234.cloudfront.net`), chính xác, không trailing slash; frontend S3 build với `VITE_API_URL=https://<domain-api>` |
 | Cookie không lưu | prod dùng `Secure` cookie → bắt buộc HTTPS; IP-only HTTP sẽ mất session持久 — dùng domain + TLS |
 | `/chat` 502 | thiếu `OPENCODE_API_KEY` trong `mcp-server/.env` |

@@ -13,6 +13,10 @@
 #   5. Waits for migrate to exit 0, then backend/mcp-server healthy.
 #   6. Verifies /health through the caddy container + prints status.
 #
+# Scope: API plane only (postgres/redis/migrate/backend/mcp-server/caddy).
+# The web frontend is hosted on S3 + CloudFront, outside this stack —
+# see deploy/README.md.
+#
 # Must be run from anywhere inside the repo (resolves repo root itself).
 # Env files are NEVER created or modified by this script — create them once
 # on the server per deploy/README.md, then re-run this script to redeploy.
@@ -75,42 +79,65 @@ require_env_file() {
   fi
 }
 
+# Read a single KEY from a dotenv FILE without sourcing it.
+# Why not `source`: backend/.env and mcp-server/.env share key names
+# (PORT, OPENCODE_*) with different values — sourcing both into this shell
+# would let one file silently overwrite the other's values.
+dotenv_get() { # <file> <key>
+  local file="$1" key="$2" line val
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "${file}" 2>/dev/null | tail -n 1 || true)"
+  [ -z "${line}" ] && return 0
+  val="${line#*=}"
+  # trim leading/trailing whitespace
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  # strip matching surrounding quotes
+  case "${val}" in
+    \"*\") val="${val#\"}"; val="${val%\"}" ;;
+    \'*\') val="${val#\'}"; val="${val%\'}" ;;
+  esac
+  printf '%s' "${val}"
+}
+
 require_env_file "backend/.env" "backend/.env.example"
 require_env_file "mcp-server/.env" "mcp-server/.env.example"
 
-# shellcheck disable=SC1091
-set -a
-# shellcheck disable=SC1090
-source backend/.env
-set +a
-# shellcheck disable=SC1091
-set -a
-# shellcheck disable=SC1090
-source mcp-server/.env
-set +a
+POSTGRES_USER="$(dotenv_get backend/.env POSTGRES_USER)"
+POSTGRES_PASSWORD="$(dotenv_get backend/.env POSTGRES_PASSWORD)"
+POSTGRES_DB="$(dotenv_get backend/.env POSTGRES_DB)"
+JWT_ACCESS_SECRET="$(dotenv_get backend/.env JWT_ACCESS_SECRET)"
+JWT_REFRESH_SECRET="$(dotenv_get backend/.env JWT_REFRESH_SECRET)"
+ENVIRONMENT="$(dotenv_get backend/.env ENVIRONMENT)"
+ALLOWED_ORIGINS="$(dotenv_get backend/.env ALLOWED_ORIGINS)"
+TELEGRAM_ENABLED="$(dotenv_get backend/.env TELEGRAM_ENABLED)"
+TELEGRAM_WEBHOOK_URL="$(dotenv_get backend/.env TELEGRAM_WEBHOOK_URL)"
+TELEGRAM_WEBHOOK_SECRET="$(dotenv_get backend/.env TELEGRAM_WEBHOOK_SECRET)"
+
+MCP_BACKEND_URL="$(dotenv_get mcp-server/.env BACKEND_URL)"
+MCP_OPENCODE_API_KEY="$(dotenv_get mcp-server/.env OPENCODE_API_KEY)"
 
 fail=0
-check_secret() {
-  local name="$1" placeholder="$2" minlen="$3"
-  local val="${!name:-}"
+check_secret() { # <label> <value> <placeholder> <minlen>
+  local label="$1" val="$2" placeholder="$3" minlen="$4"
   if [ -z "${val}" ]; then
-    log_error "${name} is empty in backend/.env"; fail=1
+    log_error "${label} is empty in backend/.env"; fail=1
   elif [ "${val}" = "${placeholder}" ]; then
-    log_error "${name} still has the placeholder value '${placeholder}' — generate a real one (openssl rand -hex 32)"; fail=1
+    log_error "${label} still has the placeholder value '${placeholder}' — generate a real one (openssl rand -hex 32)"; fail=1
   elif [ "${#val}" -lt "${minlen}" ]; then
-    log_error "${name} is too short (${#val} chars, want >= ${minlen})"; fail=1
+    log_error "${label} is too short (${#val} chars, want >= ${minlen})"; fail=1
   fi
 }
 
 for k in POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB; do
-  [ -n "${!k:-}" ] || { log_error "$k is empty in backend/.env"; fail=1; }
+  val="$(dotenv_get backend/.env "${k}")"
+  [ -n "${val}" ] || { log_error "$k is empty in backend/.env"; fail=1; }
 done
 [ "${POSTGRES_PASSWORD:-}" = "password" ] && { log_error "POSTGRES_PASSWORD still uses the dev placeholder 'password'"; fail=1; }
 _pw="${POSTGRES_PASSWORD:-}"
 [ "${#_pw}" -ge 12 ] || { log_error "POSTGRES_PASSWORD too short (want >= 12 chars)"; fail=1; }
 
-check_secret JWT_ACCESS_SECRET "your_jwt_access_secret" 32
-check_secret JWT_REFRESH_SECRET "your_jwt_refresh_secret" 32
+check_secret JWT_ACCESS_SECRET "${JWT_ACCESS_SECRET:-}" "your_jwt_access_secret" 32
+check_secret JWT_REFRESH_SECRET "${JWT_REFRESH_SECRET:-}" "your_jwt_refresh_secret" 32
 if [ -n "${JWT_ACCESS_SECRET:-}" ] && [ "${JWT_ACCESS_SECRET}" = "${JWT_REFRESH_SECRET:-}" ]; then
   log_error "JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must differ"; fail=1
 fi
@@ -121,8 +148,9 @@ if [ "${ENVIRONMENT:-}" != "production" ]; then
 fi
 
 case "${ALLOWED_ORIGINS:-}" in
-  *localhost*) log_warn "ALLOWED_ORIGINS contains localhost (${ALLOWED_ORIGINS}) — browsers on your domain will be blocked by CORS. Set it to https://<domain>." ;;
-  "") log_error "ALLOWED_ORIGINS is empty in backend/.env"; fail=1 ;;
+  *localhost*) log_warn "ALLOWED_ORIGINS contains localhost (${ALLOWED_ORIGINS}) — the S3/CloudFront frontend will be blocked by CORS. Set it to https://<cloudfront-domain> (comma-separated if more than one)." ;;
+  "") log_error "ALLOWED_ORIGINS is empty in backend/.env (want https://<cloudfront-domain>)"; fail=1 ;;
+  *) log_info "ALLOWED_ORIGINS=${ALLOWED_ORIGINS} (must include the CloudFront domain)" ;;
 esac
 
 if [ "${TELEGRAM_ENABLED:-false}" = "true" ]; then
@@ -134,10 +162,10 @@ if [ "${TELEGRAM_ENABLED:-false}" = "true" ]; then
   [ "${#_tg}" -ge 32 ] || { log_error "TELEGRAM_WEBHOOK_SECRET too short (want >= 32 chars, openssl rand -hex 32)"; fail=1; }
 fi
 
-if [ "${BACKEND_URL:-}" != "http://backend:8080" ]; then
-  log_warn "BACKEND_URL=${BACKEND_URL:-<unset>} in mcp-server/.env — inside compose it must be http://backend:8080."
+if [ "${MCP_BACKEND_URL:-}" != "http://backend:8080" ]; then
+  log_warn "BACKEND_URL=${MCP_BACKEND_URL:-<unset>} in mcp-server/.env — inside compose it must be http://backend:8080."
 fi
-[ -n "${OPENCODE_API_KEY:-}" ] || log_warn "OPENCODE_API_KEY is empty — /mcp works but POST /chat will return 502."
+[ -n "${MCP_OPENCODE_API_KEY:-}" ] || log_warn "OPENCODE_API_KEY is empty in mcp-server/.env — /mcp works but POST /chat will return 502."
 
 if [ "${fail}" -ne 0 ]; then
   log_error "env validation failed. Fix backend/.env per deploy/README.md, then re-run."
@@ -145,13 +173,19 @@ if [ "${fail}" -ne 0 ]; then
 fi
 log_ok "env files validated"
 
-# SITE_ADDRESS controls Caddy: domain -> auto HTTPS, empty -> plain HTTP :80.
-if [ -n "${SITE_ADDRESS_OVERRIDE}" ]; then
-  export SITE_ADDRESS="${SITE_ADDRESS_OVERRIDE}"
+# SITE_ADDRESS controls Caddy: domain -> auto HTTPS, :80 -> plain HTTP.
+# Precedence: --site-address flag > shell env > root .env > default :80.
+# (Compose also reads the root .env for interpolation, so keep all three in sync.)
+if [ -z "${SITE_ADDRESS_OVERRIDE}" ] && [ -z "${SITE_ADDRESS:-}" ] && [ -f ".env" ]; then
+  SITE_ADDRESS="$(dotenv_get .env SITE_ADDRESS)"
 fi
-export SITE_ADDRESS="${SITE_ADDRESS:-}"
-if [ -z "${SITE_ADDRESS}" ]; then
-  log_warn "SITE_ADDRESS is empty — Caddy serves plain HTTP on :80. Secure cookies need HTTPS, so prefer a domain."
+if [ -n "${SITE_ADDRESS_OVERRIDE}" ]; then
+  SITE_ADDRESS="${SITE_ADDRESS_OVERRIDE}"
+fi
+SITE_ADDRESS="${SITE_ADDRESS:-:80}"
+export SITE_ADDRESS
+if [ "${SITE_ADDRESS}" = ":80" ]; then
+  log_warn "SITE_ADDRESS is :80 — Caddy serves plain HTTP. Secure cookies need HTTPS, so prefer a domain."
 else
   log_info "SITE_ADDRESS=${SITE_ADDRESS} (Caddy will obtain TLS)"
 fi
@@ -182,7 +216,7 @@ fi
 
 # --- confirm -----------------------------------------------------------------------
 if [ "${ASSUME_YES}" -ne 1 ] && [ -t 0 ]; then
-  printf 'Deploy prod stack (postgres/redis/migrate/backend/mcp-server/caddy)%s? [y/N] ' \
+  printf 'Deploy API stack (postgres/redis/migrate/backend/mcp-server/caddy)%s? [y/N] ' \
     "${BUILD_ARGS:+ with rebuild}" >&2
   read -r reply
   case "${reply}" in
@@ -251,7 +285,7 @@ if ! "${COMPOSE[@]}" exec -T caddy wget -qO- http://mcp-server:8001/health 2>&1 
 fi
 log_ok "health checks passed"
 
-if [ -n "${SITE_ADDRESS}" ] && command -v curl >/dev/null 2>&1; then
+if [ "${SITE_ADDRESS}" != ":80" ] && command -v curl >/dev/null 2>&1; then
   log_info "public check (best-effort, TLS may still be issuing)..."
   curl -sSfL --max-time 20 "https://${SITE_ADDRESS}/health" >/dev/null \
     && log_ok "public https://${SITE_ADDRESS}/health reachable" \
@@ -260,9 +294,10 @@ fi
 
 "${COMPOSE[@]}" ps
 log_ok "deploy complete"
-if [ -n "${SITE_ADDRESS}" ]; then
-  log_info "app: https://${SITE_ADDRESS}/health  |  mcp: https://${SITE_ADDRESS}/mcp"
+if [ "${SITE_ADDRESS}" != ":80" ]; then
+  log_info "api: https://${SITE_ADDRESS}/health  |  mcp: https://${SITE_ADDRESS}/mcp"
 else
-  log_info "app: http://<ec2-ip>/health (set SITE_ADDRESS for TLS)"
+  log_info "api: http://<ec2-ip>/health (set SITE_ADDRESS for TLS)"
 fi
+log_info "frontend (S3/CloudFront): set VITE_API_URL to this host and add the CloudFront domain to ALLOWED_ORIGINS"
 log_info "logs: docker compose -f ${COMPOSE_FILE} logs -f backend mcp-server caddy"
