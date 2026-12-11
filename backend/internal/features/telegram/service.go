@@ -178,13 +178,14 @@ func (s *service) HandleUpdate(ctx context.Context, client BotClient, update Upd
 	telegramID := telegramIDOf(msg)
 	username := usernameOf(msg)
 
-	if strings.HasPrefix(text, "/") {
-		// Lệnh luôn được ưu tiên: hủy flow dở dang rồi dispatch.
+	// Pre-gate: tin nhắn khớp command hệ thống → nhánh command (hủy flow dở).
+	if isKnownCommand(text) {
 		_ = s.clearFlowState(ctx, chatID)
 		return s.runAndReport(ctx, client, chatID, func() error {
 			return s.handleCommand(ctx, client, chatID, telegramID, username, text)
 		})
 	}
+	// Flow nhiều-turn đang dở dang (login/signup/...) được ưu tiên trước agent.
 	if st, ok, err := s.getFlowState(ctx, chatID); err != nil {
 		return s.reportError(ctx, client, chatID, err)
 	} else if ok {
@@ -192,8 +193,9 @@ func (s *service) HandleUpdate(ctx context.Context, client BotClient, update Upd
 			return s.handleFlowStep(ctx, client, chatID, telegramID, username, text, st)
 		})
 	}
+	// Fall back: không khớp command nào → nhánh agent đọc hiểu + chọn tool.
 	return s.runAndReport(ctx, client, chatID, func() error {
-		return s.handleQuestion(ctx, client, chatID, telegramID, text)
+		return s.handleAgentMessage(ctx, client, chatID, telegramID, text)
 	})
 }
 
@@ -219,34 +221,9 @@ func (s *service) reportError(ctx context.Context, client BotClient, chatID int6
 	return nil
 }
 
-// handleQuestion xử lý text tự do:
-//  1. pre-gate: chưa đăng nhập thì yêu cầu login trước;
-//  2. gate active: chưa kích hoạt thì yêu cầu /active <key> trước;
-//  3. LLM phân loại mức liên quan, chặn câu không liên quan;
-//  4. câu liên quan được LLM trả lời.
+// handleQuestion giữ lại cho tương thích ngược: delegate sang nhánh agent.
 func (s *service) handleQuestion(ctx context.Context, client BotClient, chatID, telegramID int64, text string) error {
-	if _, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID); err != nil || !ok {
-		return err
-	}
-	if s.assistant == nil {
-		return client.SendMessage(ctx, chatID, "Tôi chưa hiểu. Gõ /tools để xem các lệnh.")
-	}
-	if n := len([]rune(text)); n > maxQuestionRunes {
-		return client.SendMessage(ctx, chatID, "Câu hỏi hơi dài, bạn rút gọn lại giúp mình nhé.")
-	}
-	sessionID := "tg:" + strconv.FormatInt(telegramID, 10)
-	related, err := s.assistant.ClassifyRelated(ctx, sessionID, text)
-	if err != nil {
-		return err
-	}
-	if !related {
-		return client.SendMessage(ctx, chatID, "Câu này chưa liên quan đến theo dõi calo. Bạn hỏi về món ăn, bữa ăn, cân nặng, dinh dưỡng hoặc cách dùng app nhé.")
-	}
-	answer, err := s.assistant.Answer(ctx, sessionID, text)
-	if err != nil {
-		return err
-	}
-	return client.SendMessage(ctx, chatID, answer)
+	return s.handleAgentMessage(ctx, client, chatID, telegramID, text)
 }
 
 func telegramIDOf(msg *Message) int64 {
