@@ -3,7 +3,7 @@
 App theo dõi calo: backend Go (identity + profile + body + nutrition +
 Telegram bot), MCP-server Python (tools + AI agent chat), frontend
 React + Vite. Local chạy bằng Docker Compose; prod chạy API plane trên
-EC2 (Caddy + auto-TLS), frontend host trên S3 + CloudFront.
+EC2 (host nginx reverse proxy), frontend host trên S3 + CloudFront.
 
 ## Architecture
 
@@ -17,7 +17,7 @@ graph TB
 
     subgraph Edge["Edge (prod EC2)"]
         CDN["S3 + CloudFront<br/>(frontend hosting)"]
-        Caddy["Caddy :80/:443<br/>(auto-TLS + reverse proxy)"]
+        Nginx["host nginx :80/:443<br/>(reverse proxy, ngoài compose)"]
     end
 
     subgraph AppPlane["App plane (docker-compose)"]
@@ -37,12 +37,12 @@ graph TB
     end
 
     Web --> CDN
-    CDN --> Caddy
+    CDN --> Nginx
     TG --> TgAPI
-    TgAPI --> Caddy
-    Ext --> Caddy
-    Caddy --> BE
-    Caddy --> MCP
+    TgAPI --> Nginx
+    Ext --> Nginx
+    Nginx --> BE
+    Nginx --> MCP
     MCP --> BE
     BE --> PG
     BE --> RD
@@ -109,11 +109,11 @@ npm run setup
 | `VITE_API_URL` | Base URL gọi API (build S3: `https://<domain-api>`) | `http://localhost:8080` |
 | `VITE_PORT` | Vite dev port | `3000` |
 
-**Root** (`.env`, chỉ dùng cho `docker-compose.prod.yaml`)
+**Root** (`.env`, optional cho `docker-compose.prod.yaml`)
 
 | Variable | Description | Value |
 |----------|-------------|-------|
-| `SITE_ADDRESS` | Domain cho Caddy auto-TLS; `:80` = IP-only HTTP | `:80` |
+| `BACKEND_IMAGE` / `MCP_SERVER_IMAGE` | Override image khi deploy (mặc định build từ source) | trống |
 
 ### 3. Run
 
@@ -155,7 +155,7 @@ trước khi dùng chung DB với người khác.
 |-------------|----|----------|----------|---------|
 | Local | Docker Postgres (`calo_tracking`) | `localhost:8080` | Vite `:3000` | `5434` → container `5432` |
 | Test | Docker Postgres (`calo_tracking_test`, auto-reset khi `npm test`) | — | — | `5434` → container `5432` |
-| Production (EC2) | Docker Postgres (internal only) | Caddy `https://<domain>` + auto-TLS | S3 + CloudFront | container `5432` |
+| Production (EC2) | Docker Postgres (internal only) | host nginx `https://<domain>` (certbot TLS) | S3 + CloudFront | container `5432` |
 
 ### Khi nào dùng dev DB vs test DB
 
@@ -252,8 +252,8 @@ trước khi dùng chung DB với người khác.
 │   └── gen-feature.sh              # Scaffold feature Go mới
 ├── package.json                    # npm orchestration (dev/db/test/deploy)
 ├── docker-compose.yaml             # Local: Postgres + Redis
-├── docker-compose.prod.yaml        # Prod EC2: API plane + Caddy
-├── deploy/                         # Caddyfile, migrate.sh, README deploy
+├── docker-compose.prod.yaml        # Prod EC2: API plane (postgres/redis/migrate/backend/mcp-server; nginx nằm ngoài compose)
+├── deploy/                         # nginx.example.conf, migrate.sh, README deploy
 └── docs/
 ```
 

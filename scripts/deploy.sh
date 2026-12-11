@@ -2,7 +2,7 @@
 # Automated prod deploy for a single EC2 instance (Docker Compose).
 # Usage:
 #   bash scripts/deploy.sh [--pull] [--ref <branch|tag>] [--no-build]
-#                           [--site-address <domain>] [--yes] [--check-only]
+#                           [--yes] [--check-only]
 #   bash scripts/deploy.sh --help
 #
 # What it does:
@@ -11,9 +11,13 @@
 #   3. (optional) git pull to update code.
 #   4. docker compose -f docker-compose.prod.yaml up -d (--build by default).
 #   5. Waits for migrate to exit 0, then backend/mcp-server healthy.
-#   6. Verifies /health through the caddy container + prints status.
+#   6. Verifies /health via the loopback ports (host nginx proxies here).
 #
-# Scope: API plane only (postgres/redis/migrate/backend/mcp-server/caddy).
+# Scope: API plane only (postgres/redis/migrate/backend/mcp-server).
+# Host nginx (outside compose) is the public entrypoint — see
+# deploy/nginx.example.conf.
+# The web frontend is hosted on S3 + CloudFront, outside this stack —
+# see deploy/README.md.
 # The web frontend is hosted on S3 + CloudFront, outside this stack —
 # see deploy/README.md.
 #
@@ -27,7 +31,6 @@ COMPOSE_FILE="docker-compose.prod.yaml"
 BUILD_ARGS="--build"
 DO_PULL=0
 REF=""
-SITE_ADDRESS_OVERRIDE=""
 ASSUME_YES=0
 CHECK_ONLY=0
 
@@ -37,7 +40,7 @@ log_warn() { printf '[deploy] WARN: %s\n' "$*" >&2; }
 log_error() { printf '[deploy] ERROR: %s\n' "$*" >&2; }
 
 usage() {
-  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # --- parse args ---------------------------------------------------------------
@@ -46,7 +49,6 @@ while [ $# -gt 0 ]; do
     --pull) DO_PULL=1; shift ;;
     --ref) REF="${2:?--ref needs a value}"; shift 2 ;;
     --no-build) BUILD_ARGS=""; shift ;;
-    --site-address) SITE_ADDRESS_OVERRIDE="${2:?--site-address needs a value}"; shift 2 ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --check-only) CHECK_ONLY=1; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -66,7 +68,6 @@ command -v docker >/dev/null 2>&1 || { log_error "docker not found. Install dock
 docker compose version >/dev/null 2>&1 || { log_error "'docker compose' plugin not found. Install docker-compose-plugin."; exit 1; }
 
 [ -f "${COMPOSE_FILE}" ] || { log_error "${COMPOSE_FILE} not found (run from the repo)."; exit 1; }
-[ -f "deploy/Caddyfile" ] || { log_error "deploy/Caddyfile not found."; exit 1; }
 [ -f "deploy/migrate.sh" ] || { log_error "deploy/migrate.sh not found."; exit 1; }
 
 # --- env validation --------------------------------------------------------------
@@ -173,23 +174,6 @@ if [ "${fail}" -ne 0 ]; then
 fi
 log_ok "env files validated"
 
-# SITE_ADDRESS controls Caddy: domain -> auto HTTPS, :80 -> plain HTTP.
-# Precedence: --site-address flag > shell env > root .env > default :80.
-# (Compose also reads the root .env for interpolation, so keep all three in sync.)
-if [ -z "${SITE_ADDRESS_OVERRIDE}" ] && [ -z "${SITE_ADDRESS:-}" ] && [ -f ".env" ]; then
-  SITE_ADDRESS="$(dotenv_get .env SITE_ADDRESS)"
-fi
-if [ -n "${SITE_ADDRESS_OVERRIDE}" ]; then
-  SITE_ADDRESS="${SITE_ADDRESS_OVERRIDE}"
-fi
-SITE_ADDRESS="${SITE_ADDRESS:-:80}"
-export SITE_ADDRESS
-if [ "${SITE_ADDRESS}" = ":80" ]; then
-  log_warn "SITE_ADDRESS is :80 — Caddy serves plain HTTP. Secure cookies need HTTPS, so prefer a domain."
-else
-  log_info "SITE_ADDRESS=${SITE_ADDRESS} (Caddy will obtain TLS)"
-fi
-
 "${COMPOSE[@]}" config >/dev/null || { log_error "compose config validation failed"; exit 1; }
 log_ok "compose config valid"
 
@@ -216,7 +200,7 @@ fi
 
 # --- confirm -----------------------------------------------------------------------
 if [ "${ASSUME_YES}" -ne 1 ] && [ -t 0 ]; then
-  printf 'Deploy API stack (postgres/redis/migrate/backend/mcp-server/caddy)%s? [y/N] ' \
+  printf 'Deploy API stack (postgres/redis/migrate/backend/mcp-server)%s? [y/N] ' \
     "${BUILD_ARGS:+ with rebuild}" >&2
   read -r reply
   case "${reply}" in
@@ -271,33 +255,26 @@ wait_healthy backend 300 || { "${COMPOSE[@]}" logs --tail=100 backend || true; e
 wait_healthy mcp-server 300 || { "${COMPOSE[@]}" logs --tail=100 mcp-server || true; exit 1; }
 log_ok "containers healthy"
 
-# Verify through caddy (works regardless of SITE_ADDRESS, no host ports needed).
-log_info "verifying /health via caddy..."
-if ! "${COMPOSE[@]}" exec -T caddy wget -qO- http://backend:8080/health 2>&1 | grep -q '"status"'; then
-  log_error "backend /health check failed"
-  "${COMPOSE[@]}" logs --tail=100 backend caddy || true
-  exit 1
-fi
-if ! "${COMPOSE[@]}" exec -T caddy wget -qO- http://mcp-server:8001/health 2>&1 | grep -q '"status"'; then
-  log_error "mcp-server /health check failed"
-  "${COMPOSE[@]}" logs --tail=100 mcp-server caddy || true
-  exit 1
-fi
-log_ok "health checks passed"
-
-if [ "${SITE_ADDRESS}" != ":80" ] && command -v curl >/dev/null 2>&1; then
-  log_info "public check (best-effort, TLS may still be issuing)..."
-  curl -sSfL --max-time 20 "https://${SITE_ADDRESS}/health" >/dev/null \
-    && log_ok "public https://${SITE_ADDRESS}/health reachable" \
-    || log_warn "public check failed — DNS/TLS may still be propagating; see deploy/README.md"
+# Verify via the loopback ports (same endpoints host nginx proxies to).
+log_info "verifying /health on loopback ports..."
+if command -v curl >/dev/null 2>&1; then
+  if ! curl -sSfL --max-time 10 http://127.0.0.1:8080/health 2>&1 | grep -q '"status"'; then
+    log_error "backend /health check failed"
+    "${COMPOSE[@]}" logs --tail=100 backend || true
+    exit 1
+  fi
+  if ! curl -sSfL --max-time 10 http://127.0.0.1:8001/health 2>&1 | grep -q '"status"'; then
+    log_error "mcp-server /health check failed"
+    "${COMPOSE[@]}" logs --tail=100 mcp-server || true
+    exit 1
+  fi
+  log_ok "health checks passed"
+else
+  log_warn "curl not found, skipping loopback /health verify (containers already reported healthy)"
 fi
 
 "${COMPOSE[@]}" ps
 log_ok "deploy complete"
-if [ "${SITE_ADDRESS}" != ":80" ]; then
-  log_info "api: https://${SITE_ADDRESS}/health  |  mcp: https://${SITE_ADDRESS}/mcp"
-else
-  log_info "api: http://<ec2-ip>/health (set SITE_ADDRESS for TLS)"
-fi
-log_info "frontend (S3/CloudFront): set VITE_API_URL to this host and add the CloudFront domain to ALLOWED_ORIGINS"
-log_info "logs: docker compose -f ${COMPOSE_FILE} logs -f backend mcp-server caddy"
+log_info "public API goes through host nginx (see deploy/nginx.example.conf)"
+log_info "frontend (S3/CloudFront): set VITE_API_URL to the public host and add the CloudFront domain to ALLOWED_ORIGINS"
+log_info "logs: docker compose -f ${COMPOSE_FILE} logs -f backend mcp-server"

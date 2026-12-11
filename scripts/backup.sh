@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backup prod docker volumes (Postgres data, Redis appendonly, Caddy data/TLS)
+# Backup prod docker volumes (Postgres data, Redis appendonly)
 # into ./backups/*.tgz. Run on the EC2 host, e.g. daily via cron:
 #   0 2 * * * /opt/calo_tracking/scripts/backup.sh >> /var/log/calo-backup.log 2>&1
 #
@@ -23,7 +23,7 @@ STAMP="$(date +%F-%H%M%S)"
 mkdir -p "${BACKUP_DIR}"
 
 backed_up=0
-for suffix in postgresql_data redis_data caddy_data caddy_config; do
+for suffix in postgresql_data redis_data; do
   vol="$(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E "_${suffix}$" | head -n 1 || true)"
   if [ -z "${vol}" ]; then
     echo "[backup] SKIP: no volume ending with _${suffix} (stack may not be up yet)"

@@ -1,7 +1,10 @@
 ---
 # Prod stack for a single EC2 instance (see deploy/README.md).
 # postgres + redis (internal only) + migrate (one-shot) + backend +
-# mcp-server + caddy (:80/:443, single public entrypoint for the API plane).
+# mcp-server.
+# Host nginx (outside compose, already installed on EC2) is the single
+# public entrypoint (:80/:443) and reverse-proxies to 127.0.0.1:8080
+# (backend) and 127.0.0.1:8001 (mcp-server).
 # The web frontend lives on S3 + CloudFront, outside this stack.
 #
 # Pinning `name` keeps volume/network names stable regardless of the
@@ -79,7 +82,10 @@ services:
       - backend-net
 
   backend:
-    image: ${BACKEND_IMAGE}
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: ${BACKEND_IMAGE:-backend:latest}
     container_name: backend
     # Override hosts so the backend reaches siblings via the compose
     # network DNS names rather than localhost.
@@ -104,6 +110,10 @@ services:
         condition: service_healthy
     expose:
       - "8080"
+    ports:
+      # Host nginx (outside compose) proxies here. Loopback-only so the
+      # API is not exposed directly to the internet (SG keeps 8080 closed).
+      - "127.0.0.1:8080:8080"
     healthcheck:
       test: ["CMD", "/usr/local/bin/server", "-healthcheck"]
       interval: 15s
@@ -116,7 +126,10 @@ services:
       - backend-net
 
   mcp-server:
-    image: ${MCP-SERVER_IMAGE}
+    build:
+      context: ./mcp-server
+      dockerfile: Dockerfile
+    image: ${MCP_SERVER_IMAGE:-mcp-server:latest}
     container_name: mcp-server
     environment:
       BACKEND_URL: http://backend:8080
@@ -128,6 +141,9 @@ services:
         condition: service_healthy
     expose:
       - "8001"
+    ports:
+      # Same as backend: reachable via host nginx, not directly public.
+      - "127.0.0.1:8001:8001"
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=5)\""]
       interval: 20s
@@ -139,34 +155,9 @@ services:
     networks:
       - backend-net
 
-  # Single public entrypoint: 80/443 only. Caddy gets automatic HTTPS
-  # when SITE_ADDRESS is a real domain (e.g. calo.example.com).
-  # For IP-only EC2 without a domain, SITE_ADDRESS=:80 serves plain HTTP.
-  caddy:
-    image: caddy:2-alpine
-    container_name: caddy
-    depends_on:
-      - backend
-      - mcp-server
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    restart: unless-stopped
-    logging: *default-logging
-    networks:
-      - backend-net
-
 volumes:
   postgresql_data:
   redis_data:
-  caddy_data:
-  caddy_config:
 
 networks:
   backend-net:
