@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"chuongpl/calo-tracking/internal/feature/activation"
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
@@ -59,6 +60,7 @@ var commands = []commandDef{
 	{name: "link", desc: "/link <mã> — liên kết tài khoản (lấy mã trong app)"},
 	{name: "login", desc: "/login — đăng nhập bằng username + password"},
 	{name: "sign-up", desc: "/sign-up — tạo tài khoản mới và liên kết luôn"},
+	{name: "active", desc: "/active <key> — kích hoạt tài khoản bằng key được cấp"},
 	{name: "logout", desc: "/logout — đăng xuất tài khoản hiện tại"},
 	{name: "change-username", desc: "/change-username [tên mới] — đổi tên hiển thị"},
 	{name: "change-email", desc: "/change-email [email mới] — đổi email đăng nhập"},
@@ -82,30 +84,32 @@ type Service interface {
 }
 
 type service struct {
-	repo       Repository
-	cache      cache.Cache
-	auth       auth.Service
-	users      user.Service
-	body       body.Service
-	meals      nutrition.Service
-	env        string
-	assistant  Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
-	identities identity.Repository
-	log        *slog.Logger
+	repo        Repository
+	cache       cache.Cache
+	auth        auth.Service
+	users       user.Service
+	activations activation.Service
+	body        body.Service
+	meals       nutrition.Service
+	env         string
+	assistant   Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
+	identities  identity.Repository
+	log         *slog.Logger
 }
 
-func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, bodySvc body.Service, nutritionSvc nutrition.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
+func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, activations activation.Service, bodySvc body.Service, nutritionSvc nutrition.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
 	return &service{
-		repo:       repo,
-		cache:      cache,
-		auth:       authSvc,
-		users:      userSvc,
-		body:       bodySvc,
-		meals:      nutritionSvc,
-		env:        env,
-		assistant:  assistant,
-		identities: identities,
-		log:        log,
+		repo:        repo,
+		cache:       cache,
+		auth:        authSvc,
+		users:       userSvc,
+		activations: activations,
+		body:        bodySvc,
+		meals:       nutritionSvc,
+		env:         env,
+		assistant:   assistant,
+		identities:  identities,
+		log:         log,
 	}
 }
 
@@ -217,13 +221,11 @@ func (s *service) reportError(ctx context.Context, client BotClient, chatID int6
 
 // handleQuestion xử lý text tự do:
 //  1. pre-gate: chưa đăng nhập thì yêu cầu login trước;
-//  2. LLM phân loại mức liên quan, chặn câu không liên quan;
-//  3. câu liên quan được LLM trả lời.
+//  2. gate active: chưa kích hoạt thì yêu cầu /active <key> trước;
+//  3. LLM phân loại mức liên quan, chặn câu không liên quan;
+//  4. câu liên quan được LLM trả lời.
 func (s *service) handleQuestion(ctx context.Context, client BotClient, chatID, telegramID int64, text string) error {
-	if _, err := s.repo.GetByTelegramID(ctx, telegramID); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return client.SendMessage(ctx, chatID, "Bạn cần đăng nhập trước khi hỏi đáp. Gõ /login, /sign-up hoặc /link <mã>.")
-		}
+	if _, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID); err != nil || !ok {
 		return err
 	}
 	if s.assistant == nil {
@@ -295,6 +297,8 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 		return s.startLogin(ctx, client, chatID, telegramID)
 	case "sign-up":
 		return s.startSignup(ctx, client, chatID, telegramID)
+	case "active":
+		return s.activateWithKey(ctx, client, chatID, telegramID, args)
 	case "logout":
 		return s.logout(ctx, client, chatID, telegramID)
 	case "change-username":
@@ -356,6 +360,10 @@ func (s *service) linkWithCode(ctx context.Context, client BotClient, chatID, te
 			return client.SendMessage(ctx, chatID, "Tài khoản này vừa được liên kết ở nơi khác, thử lại.")
 		}
 		return err
+	}
+
+	if u, err := s.users.GetByID(ctx, userID); err == nil && !u.IsActive {
+		return client.SendMessage(ctx, chatID, "Liên kết thành công! Tài khoản chưa được kích hoạt — nhập key bằng lệnh /active <key> để mở khóa.")
 	}
 
 	return client.SendMessage(ctx, chatID, "Liên kết thành công! Gõ /tools để xem các lệnh khả dụng.")
@@ -456,6 +464,7 @@ const helpText = `Lệnh hỗ trợ:
 /link <mã> — liên kết tài khoản (lấy mã trong app)
 /login — đăng nhập bằng username + password
 /sign-up — tạo tài khoản mới và liên kết luôn
+/active <key> — kích hoạt tài khoản bằng key được cấp
 /logout — đăng xuất tài khoản hiện tại
 /change-username [tên mới] — đổi tên hiển thị
 /change-email [email mới] — đổi email đăng nhập
@@ -476,11 +485,12 @@ App giúp bạn ghi nhận món ăn theo bữa, tổng hợp calo nạp vào m�
 
 Cách dùng bot:
 1. Bắt đầu với /start. Liên kết tài khoản bằng 1 trong 3 cách: /login (đã có tài khoản), /sign-up (tạo mới), /link <mã> (lấy mã trong app).
-2. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng — bot trả lời sau khi bạn đã đăng nhập.
-3. Ghi nhanh mỗi ngày: /can <kg> để log cân, /an <tên món> [số lượng] để log bữa ăn, /homnay để xem báo cáo calo/nước/cân hôm nay.
-3. Đổi thông tin khi cần: /change-username, /change-email, /change-password.
-4. Xong việc: /logout để đăng xuất.
-5. Xem lại lệnh bất cứ lúc nào: /tools. Trợ giúp nhanh: /help.
+2. Kích hoạt tài khoản bằng key được cấp: /active <key>. Tài khoản chưa active không dùng được các tính năng ghi nhận/hỏi-đáp.
+3. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng — bot trả lời sau khi bạn đã đăng nhập và kích hoạt.
+4. Ghi nhanh mỗi ngày: /can <kg> để log cân, /an <tên món> [số lượng] để log bữa ăn, /homnay để xem báo cáo calo/nước/cân hôm nay.
+5. Đổi thông tin khi cần: /change-username, /change-email, /change-password.
+6. Xong việc: /logout để đăng xuất.
+7. Xem lại lệnh bất cứ lúc nào: /tools. Trợ giúp nhanh: /help.
 
 Lưu ý: hãy chat 1-1 với bot, không chia sẻ mật khẩu cho ai. Mỗi phiên nhập liệu chỉ hiệu lực vài phút, hết hạn thì gõ lại lệnh từ đầu.`
 
@@ -611,6 +621,9 @@ func (s *service) finishLogin(ctx context.Context, client BotClient, chatID, tel
 		}
 		return err
 	}
+	if u, err := s.users.GetByID(ctx, userID); err == nil && !u.IsActive {
+		return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản chưa được kích hoạt — nhập key bằng lệnh /active <key> để mở khóa.")
+	}
 	return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản Telegram này đã được liên kết. Gõ /tools để xem các lệnh.")
 }
 
@@ -645,6 +658,68 @@ func (s *service) requireLinked(ctx context.Context, client BotClient, chatID, t
 		return uuid.Nil, false, err
 	}
 	return acct.UserID, true, nil
+}
+
+// requireActiveLinked như requireLinked, cộng thêm gate active key:
+// user chưa kích hoạt thì chặn request và nhắn tin yêu cầu cung cấp key trước.
+func (s *service) requireActiveLinked(ctx context.Context, client BotClient, chatID, telegramID int64) (uuid.UUID, bool, error) {
+	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	if err != nil || !ok {
+		return userID, ok, err
+	}
+	if s.users == nil {
+		return userID, true, nil
+	}
+	u, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, user.ErrUserNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
+			_ = client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			return uuid.Nil, false, nil
+		}
+		return uuid.Nil, false, err
+	}
+	if !u.IsActive {
+		_ = client.SendMessage(ctx, chatID, "Tài khoản của bạn chưa được kích hoạt. Vui lòng nhập key bằng lệnh /active <key> trước khi sử dụng.")
+		return uuid.Nil, false, nil
+	}
+	return userID, true, nil
+}
+
+// activateWithKey (/active <key>): kích hoạt tài khoản đã liên kết bằng key
+// được cấp. Key chỉ dùng được một lần, kể cả user đó đã bị xóa.
+func (s *service) activateWithKey(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return client.SendMessage(ctx, chatID, "Dùng: /active <key>. Nhập key kích hoạt được cấp để mở khóa tài khoản.")
+	}
+	if s.activations == nil {
+		return client.SendMessage(ctx, chatID, "Tính năng kích hoạt chưa khả dụng, thử lại sau.")
+	}
+	acct, err := s.repo.GetByTelegramID(ctx, telegramID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return client.SendMessage(ctx, chatID, "Bạn chưa đăng nhập tài khoản nào. Gõ /login hoặc /sign-up để bắt đầu.")
+		}
+		return err
+	}
+	u, err := s.users.GetByID(ctx, acct.UserID)
+	if err == nil && u.IsActive {
+		return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /tools để xem các lệnh.")
+	}
+	if err := s.activations.Activate(ctx, acct.UserID, args[0]); err != nil {
+		switch {
+		case errors.Is(err, activation.ErrInvalidKey):
+			return client.SendMessage(ctx, chatID, "Key không đúng, kiểm tra lại và thử lại với /active <key>.")
+		case errors.Is(err, activation.ErrKeyAlreadyUsed):
+			return client.SendMessage(ctx, chatID, "Key này đã được sử dụng, mỗi key chỉ dùng được một lần.")
+		case errors.Is(err, activation.ErrAlreadyActive):
+			return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /tools để xem các lệnh.")
+		case errors.Is(err, user.ErrUserNotFound):
+			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+		default:
+			return err
+		}
+	}
+	return client.SendMessage(ctx, chatID, "Kích hoạt thành công! Gõ /tools để xem các lệnh khả dụng.")
 }
 
 // alreadyLinked dùng cho các lệnh tạo tài khoản (/login, /sign-up): nếu
@@ -732,13 +807,13 @@ func (s *service) finishSignup(ctx context.Context, client BotClient, chatID, te
 		}
 		return err
 	}
-	return client.SendMessage(ctx, chatID, "Đăng ký thành công! Tài khoản Telegram này đã được liên kết. Gõ /tools để xem các lệnh.")
+	return client.SendMessage(ctx, chatID, "Đăng ký thành công! Nhập key bằng lệnh /active <key> để kích hoạt tài khoản rồi mới dùng các tính năng.")
 }
 
 // changeUsername (/change-username [tên mới]): có kèm tên thì đổi ngay,
 // không thì hỏi và chờ một turn.
 func (s *service) changeUsername(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
-	if _, ok, err := s.requireLinked(ctx, client, chatID, telegramID); err != nil || !ok {
+	if _, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID); err != nil || !ok {
 		return err
 	}
 	if name := strings.TrimSpace(strings.Join(args, " ")); name != "" {
@@ -756,7 +831,7 @@ func (s *service) finishChangeUsername(ctx context.Context, client BotClient, ch
 	if name == "" {
 		return client.SendMessage(ctx, chatID, "Tên không được để trống. Gõ /change-username [tên mới] để thử lại.")
 	}
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
@@ -774,7 +849,7 @@ func (s *service) finishChangeUsername(ctx context.Context, client BotClient, ch
 // changeEmail (/change-email [email mới]): tương tự change-username, có
 // kiểm tra định dạng email và trùng email.
 func (s *service) changeEmail(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
-	if _, ok, err := s.requireLinked(ctx, client, chatID, telegramID); err != nil || !ok {
+	if _, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID); err != nil || !ok {
 		return err
 	}
 	if email := strings.TrimSpace(strings.Join(args, " ")); email != "" {
@@ -792,7 +867,7 @@ func (s *service) finishChangeEmail(ctx context.Context, client BotClient, chatI
 	if !validEmail(email) {
 		return client.SendMessage(ctx, chatID, "Email chưa đúng định dạng. Gõ /change-email [email mới] để thử lại.")
 	}
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
@@ -813,7 +888,7 @@ func (s *service) finishChangeEmail(ctx context.Context, client BotClient, chatI
 // startChangePassword (turn 1 của /change-password): yêu cầu đã liên kết,
 // hỏi mật khẩu hiện tại để xác thực.
 func (s *service) startChangePassword(ctx context.Context, client BotClient, chatID, telegramID int64) error {
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
@@ -859,7 +934,7 @@ func (s *service) handleChangePasswordStep(ctx context.Context, client BotClient
 }
 
 func (s *service) finishChangePassword(ctx context.Context, client BotClient, chatID, telegramID int64, newPassword string) error {
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
