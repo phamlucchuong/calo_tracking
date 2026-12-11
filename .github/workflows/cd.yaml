@@ -1,24 +1,67 @@
 name: CD
 
-# EC2 prod-stack validation. On every push to main: validate
-# `docker-compose.prod.yaml` and build all prod images (the backend build
-# also runs `go test ./...` inside its Dockerfile, so a broken backend
-# fails here before anyone deploys).
+# Push lên main (chỉ khi backend / mcp-server / compose / deploy đổi —
+# frontend deploy riêng lên S3+CloudFront nên không trigger pipeline này):
+#   1. build backend + mcp-server, push ECR (:<sha12> + :latest).
+#      (Dockerfile của backend đã chạy `go test ./...` lúc build, hỏng là
+#      fail ngay ở đây, chưa đụng tới EC2.)
+#   2. SSM send-command tới EC2: checkout đúng sha vừa build, ecr login,
+#      compose pull + up qua scripts/deploy.sh --no-build (script tự
+#      validate env, đợi migrate, đợi healthy, verify /health loopback).
 #
-# Rollout to EC2 stays explicit on the server (see deploy/README.md):
-#   bash scripts/deploy.sh --pull --yes
-# Add an SSH-deploy job here once EC2_HOST / EC2_SSH_KEY secrets exist.
+# Secrets cần trên GitHub (Settings → Secrets → Actions):
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_REGION / AWS_ACCOUNT_ID
+#   EC2_INSTANCE_ID (id instance, vd i-0abc...).
+# Điều kiện phía EC2 (làm 1 lần, xem deploy/README.md):
+#   - SSM agent chạy + instance role có AmazonSSMManagedInstanceCore
+#     (để nhận send-command) và AmazonEC2ContainerRegistryReadOnly
+#     (để docker login/pull ECR).
+#   - Cài sẵn aws-cli, docker + compose plugin; repo clone tại
+#     /home/ubuntu/apps/calo_tracking (có sẵn backend/.env,
+#     mcp-server/.env thật trên server).
 
 "on":
+  workflow_dispatch: {}
   push:
     branches: [main]
+    paths:
+      - 'backend/**'
+      - 'mcp-server/**'
+      - 'docker-compose.prod.yaml'
+      - 'deploy/**'
+      - 'scripts/deploy.sh'
+      - '.github/workflows/cd.yaml'
+
+concurrency:
+  group: cd-prod
+  cancel-in-progress: false
+
+env:
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com
+  ECR_BACKEND_REPO: calo-tracking/backend
+  ECR_MCP_REPO: calo-tracking/mcp-server
+  EC2_PROJECT_DIR: /home/ubuntu/apps/calo_tracking
 
 jobs:
-  prod-images:
-    name: prod images (compose validate + build)
+  build-push:
+    name: build + push ECR (backend, mcp-server)
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.vars.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Image tag from commit
+        id: vars
+        run: echo "sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
 
       # .env files are gitignored, so a clean checkout has none and
       # `compose config` fails on the missing env_file. Recreate them
@@ -32,8 +75,54 @@ jobs:
       - name: Validate prod compose file
         run: docker compose -f docker-compose.prod.yaml config > /dev/null
 
-      - name: Build backend image
-        run: docker build ./backend
+      - name: Build + push backend
+        run: |
+          docker build -t "$ECR_REGISTRY/$ECR_BACKEND_REPO:${{ steps.vars.outputs.sha }}" -t "$ECR_REGISTRY/$ECR_BACKEND_REPO:latest" ./backend
+          docker push "$ECR_REGISTRY/$ECR_BACKEND_REPO:${{ steps.vars.outputs.sha }}"
+          docker push "$ECR_REGISTRY/$ECR_BACKEND_REPO:latest"
 
-      - name: Build mcp-server image
-        run: docker build ./mcp-server
+      - name: Build + push mcp-server
+        run: |
+          docker build -t "$ECR_REGISTRY/$ECR_MCP_REPO:${{ steps.vars.outputs.sha }}" -t "$ECR_REGISTRY/$ECR_MCP_REPO:latest" ./mcp-server
+          docker push "$ECR_REGISTRY/$ECR_MCP_REPO:${{ steps.vars.outputs.sha }}"
+          docker push "$ECR_REGISTRY/$ECR_MCP_REPO:latest"
+
+  deploy:
+    name: deploy EC2 via SSM
+    runs-on: ubuntu-latest
+    needs: build-push
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: SSM deploy (checkout sha, pull, up)
+        env:
+          SHA12: ${{ needs.build-push.outputs.sha }}
+          FULL_SHA: ${{ github.sha }}
+          INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
+        run: |
+          BACKEND_IMAGE="$ECR_REGISTRY/$ECR_BACKEND_REPO:$SHA12"
+          MCP_IMAGE="$ECR_REGISTRY/$ECR_MCP_REPO:$SHA12"
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "calo-tracking deploy $SHA12" \
+            --parameters commands="set -euo pipefail" \
+            --parameters commands="cd $EC2_PROJECT_DIR" \
+            --parameters commands="git fetch origin main" \
+            --parameters commands="git checkout -f $FULL_SHA" \
+            --parameters commands="export BACKEND_IMAGE=$BACKEND_IMAGE MCP_SERVER_IMAGE=$MCP_IMAGE" \
+            --parameters commands="aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | docker login --username AWS --password-stdin $ECR_REGISTRY" \
+            --parameters commands="docker compose -f docker-compose.prod.yaml pull" \
+            --parameters commands="bash scripts/deploy.sh --no-build --yes" \
+            --query "Command.CommandId" --output text)
+          echo "SSM command: $CMD_ID"
+          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "$INSTANCE_ID"
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --output text \
+            --query "[Status, StandardOutputContent, StandardErrorContent]" > /tmp/ssm-result.txt || true
+          cat /tmp/ssm-result.txt
+          STATUS=$(head -n 1 /tmp/ssm-result.txt)
+          [ "$STATUS" = "Success" ] || { echo "SSM deploy failed (status: $STATUS)"; exit 1; }
