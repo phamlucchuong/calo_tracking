@@ -82,7 +82,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    image: calo-tracking-api:latest
+    image: backend:latest
     container_name: backend
     # Override hosts so the backend reaches siblings via the compose
     # network DNS names rather than localhost.
@@ -122,7 +122,7 @@ services:
     build:
       context: ./mcp-server
       dockerfile: Dockerfile
-    image: calo-tracking-mcp:latest
+    image: mcp-server:latest
     container_name: mcp-server
     environment:
       BACKEND_URL: http://backend:8080
