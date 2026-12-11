@@ -55,11 +55,17 @@ func (s *service) Create(ctx context.Context, user *User) (*UserResponse, error)
 		return nil, err
 	}
 
+	return toUserResponse(user), nil
+}
+
+func toUserResponse(u *User) *UserResponse {
 	return &UserResponse{
-		ID:    user.ID,
-		Name:  user.Name,
-		Email: user.Email,
-	}, nil
+		ID:       u.ID,
+		Name:     u.Name,
+		Email:    u.Email,
+		IsActive: u.IsActive,
+		Role:     u.Role,
+	}
 }
 
 func (s *service) GetByID(ctx context.Context, userID uuid.UUID) (*UserResponse, error) {
@@ -72,11 +78,7 @@ func (s *service) GetByID(ctx context.Context, userID uuid.UUID) (*UserResponse,
 			return nil, err
 		}
 	}
-	return &UserResponse{
-		ID:    user.ID,
-		Name:  user.Name,
-		Email: user.Email,
-	}, nil
+	return toUserResponse(user), nil
 }
 
 func (s *service) GetAllUsers(ctx context.Context, page, pageSize int) ([]*UserResponse, *pkg.PaginationMeta, error) {
@@ -88,11 +90,7 @@ func (s *service) GetAllUsers(ctx context.Context, page, pageSize int) ([]*UserR
 
 	responses := make([]*UserResponse, 0, len(users))
 	for _, u := range users {
-		responses = append(responses, &UserResponse{
-			ID:    u.ID,
-			Name:  u.Name,
-			Email: u.Email,
-		})
+		responses = append(responses, toUserResponse(u))
 	}
 
 	totalPages := 0
@@ -144,11 +142,7 @@ func (s *service) Update(ctx context.Context, userID uuid.UUID, req UpdateUserRe
 		return nil, err
 	}
 
-	return &UserResponse{
-		ID:    user.ID,
-		Name:  user.Name,
-		Email: user.Email,
-	}, nil
+	return toUserResponse(user), nil
 }
 
 func (s *service) Delete(ctx context.Context, userID uuid.UUID) error {
