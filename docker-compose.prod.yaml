@@ -20,7 +20,7 @@ x-logging: &default-logging
 services:
   postgresql:
     image: postgres:16-alpine
-    container_name: postgresql
+    container_name: calo-tracking-postgresql
     env_file:
       - backend/.env
     volumes:
@@ -39,7 +39,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: redis
+    container_name: calo-tracking-redis
     command: redis-server --appendonly yes --loglevel warning
     volumes:
       - redis_data:/data
@@ -79,10 +79,7 @@ services:
       - backend-net
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    image: backend:latest
+    image: ${BACKEND_IMAGE}
     container_name: backend
     # Override hosts so the backend reaches siblings via the compose
     # network DNS names rather than localhost.
@@ -119,10 +116,7 @@ services:
       - backend-net
 
   mcp-server:
-    build:
-      context: ./mcp-server
-      dockerfile: Dockerfile
-    image: mcp-server:latest
+    image: ${MCP-SERVER_IMAGE}
     container_name: mcp-server
     environment:
       BACKEND_URL: http://backend:8080
