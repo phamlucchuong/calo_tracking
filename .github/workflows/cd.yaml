@@ -1,24 +1,33 @@
 name: CD
 
-# EC2 prod-stack validation. On every push to main: validate
-# `docker-compose.prod.yaml` and build all prod images (the backend build
-# also runs `go test ./...` inside its Dockerfile, so a broken backend
-# fails here before anyone deploys).
+# EC2 prod-stack validation. Runs ONLY after the CI workflow finishes
+# successfully on main (never on PR, never on develop): a push to main
+# first triggers CI (see ci.yaml push trigger); when that CI run
+# completes with success, this workflow starts via workflow_run.
 #
 # Rollout to EC2 stays explicit on the server (see deploy/README.md):
 #   bash scripts/deploy.sh --pull --yes
 # Add an SSH-deploy job here once EC2_HOST / EC2_SSH_KEY secrets exist.
 
 "on":
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 jobs:
   prod-images:
     name: prod images (compose validate + build)
+    # Gate: chỉ chạy khi CI pass. PR vào main có head branch là nhánh
+    # feature nên bị branches:[main] lọc; push thẳng main fail CI thì
+    # conclusion != success nên job skip.
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build đúng commit mà CI vừa test, thay vì tip mới nhất của main.
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       # .env files are gitignored, so a clean checkout has none and
       # `compose config` fails on the missing env_file. Recreate them
