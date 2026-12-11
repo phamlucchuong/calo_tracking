@@ -20,6 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # .env files are gitignored, so a clean checkout has none and
+      # `compose config` fails on the missing env_file. Recreate them
+      # from the tracked examples — placeholder values are enough to
+      # validate interpolation and build the images (no container runs).
+      - name: Recreate env files from examples
+        run: |
+          cp backend/.env.example backend/.env
+          cp mcp-server/.env.example mcp-server/.env
+
       - name: Validate prod compose file
         run: docker compose -f docker-compose.prod.yaml config > /dev/null
 
