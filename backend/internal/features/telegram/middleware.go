@@ -28,12 +28,14 @@ const (
 
 // publicCommands bypass kiểm tra identity: đăng ký / liên kết / tra cứu
 // công khai. Mọi lệnh còn lại (logout, unlink, change-*, hỏi-đáp) yêu cầu
-// identity hợp lệ.
+// identity hợp lệ. /active là public để service tự gate và nhắn tin thân
+// thiện khi user chưa liên kết.
 var publicCommands = map[string]bool{
 	"start":   true,
 	"link":    true,
 	"login":   true,
 	"sign-up": true,
+	"active":  true,
 	"tools":   true,
 	"help":    true,
 	"readme":  true,

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"chuongpl/calo-tracking/internal/feature/activation"
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
@@ -129,14 +130,14 @@ func (f *fakeUserSvc) Create(_ context.Context, u *user.User) (*user.UserRespons
 		u.ID = uuid.New()
 	}
 	f.store.add(u)
-	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
+	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email, IsActive: u.IsActive, Role: u.Role}, nil
 }
 
 func (f *fakeUserSvc) GetByID(_ context.Context, id uuid.UUID) (*user.UserResponse, error) {
 	f.store.mu.Lock()
 	defer f.store.mu.Unlock()
 	if u, ok := f.store.byID[id]; ok {
-		return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
+		return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email, IsActive: u.IsActive, Role: u.Role}, nil
 	}
 	return nil, user.ErrUserNotFound
 }
@@ -345,9 +346,9 @@ func (f *fakeAuth) Register(_ context.Context, req auth.RegisterRequest) (*user.
 	if err != nil {
 		return nil, err
 	}
-	u := &user.User{ID: uuid.New(), Name: req.Name, Email: req.Email, Password: string(hash)}
+	u := &user.User{ID: uuid.New(), Name: req.Name, Email: req.Email, Password: string(hash), IsActive: false, Role: "user"}
 	f.store.add(u)
-	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email}, nil
+	return &user.UserResponse{ID: u.ID, Name: u.Name, Email: u.Email, IsActive: false, Role: "user"}, nil
 }
 
 func (f *fakeAuth) Login(_ context.Context, req auth.LoginRequest) (*auth.AuthResponse, error) {
@@ -374,6 +375,52 @@ func (f *fakeAuth) RefreshToken(_ context.Context, _ string) (*auth.AuthResponse
 }
 
 func (f *fakeAuth) Logout(_ context.Context, _ string, _ time.Duration) error { return nil }
+
+type fakeActivationSvc struct {
+	store *userStore
+}
+
+func (f *fakeActivationSvc) GenerateKeys(_ context.Context, createdBy uuid.UUID, count int) ([]*activation.ActivationKey, error) {
+	keys := make([]*activation.ActivationKey, 0, count)
+	for i := 0; i < count; i++ {
+		keys = append(keys, &activation.ActivationKey{ID: uuid.New(), Code: "TEST-KEY"})
+	}
+	return keys, nil
+}
+
+func (f *fakeActivationSvc) Activate(_ context.Context, userID uuid.UUID, code string) error {
+	switch code {
+	case "BAD":
+		return activation.ErrInvalidKey
+	case "USED":
+		return activation.ErrKeyAlreadyUsed
+	}
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	u, ok := f.store.byID[userID]
+	if !ok {
+		return user.ErrUserNotFound
+	}
+	if u.IsActive {
+		return activation.ErrAlreadyActive
+	}
+	u.IsActive = true
+	return nil
+}
+
+func (f *fakeActivationSvc) ListKeys(_ context.Context, _, _ int) ([]*activation.ActivationKey, int64, error) {
+	return nil, 0, nil
+}
+
+func (f *fakeActivationSvc) IsActive(_ context.Context, userID uuid.UUID) (bool, error) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	u, ok := f.store.byID[userID]
+	if !ok {
+		return false, user.ErrUserNotFound
+	}
+	return u.IsActive, nil
+}
 
 type fakeAssistant struct {
 	related     bool
@@ -407,16 +454,17 @@ func setupWithAssistant(asst Assistant, env string) (*service, *fakeRepo, *fakeC
 	if err != nil {
 		panic(err)
 	}
-	store.add(&user.User{ID: uuid.New(), Name: "Seed", Email: "user@example.com", Password: string(hash)})
+	store.add(&user.User{ID: uuid.New(), Name: "Seed", Email: "user@example.com", Password: string(hash), IsActive: true, Role: "user"})
 	svc := &service{
-		repo:       repo,
-		cache:      c,
-		auth:       &fakeAuth{store: store},
-		users:      &fakeUserSvc{store: store},
-		env:        env,
-		assistant:  asst,
-		identities: newFakeIdentityRepo(),
-		log:        slog.Default(),
+		repo:        repo,
+		cache:       c,
+		auth:        &fakeAuth{store: store},
+		users:       &fakeUserSvc{store: store},
+		activations: &fakeActivationSvc{store: store},
+		env:         env,
+		assistant:   asst,
+		identities:  newFakeIdentityRepo(),
+		log:         slog.Default(),
 	}
 	return svc, repo, c, bot, store
 }

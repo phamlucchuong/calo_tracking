@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"chuongpl/calo-tracking/internal/config"
+	"chuongpl/calo-tracking/internal/feature/activation"
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
@@ -32,6 +33,8 @@ type Server struct {
 	userService      user.Service
 	authHandler      *auth.Handler
 	authService      auth.Service
+	activationSvc    activation.Service
+	activationHdl    *activation.Handler
 	profileHandler   *profile.Handler
 	profileService   profile.Service
 	bodyHandler      *body.Handler
@@ -64,6 +67,10 @@ func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis
 	s.authService = auth.NewService(s.userService, redisCache, cfg, log)
 	s.authHandler = auth.NewHandler(s.authService, cfg, log)
 
+	activationRepo := activation.NewRepository(gormDB)
+	s.activationSvc = activation.NewService(gormDB, activationRepo, userRepo)
+	s.activationHdl = activation.NewHandler(s.activationSvc, cfg, log)
+
 	profileRepo := profile.NewRepository(gormDB)
 	s.profileService = profile.NewService(profileRepo, log)
 	s.profileHandler = profile.NewHandler(s.profileService, cfg, log)
@@ -85,7 +92,7 @@ func NewServer(cfg *config.Config, log *slog.Logger, gormDB *gorm.DB, rdb *redis
 	} else {
 		log.Warn("OPENCODE_API_KEY is empty — bot hỏi-đáp AI tắt, text lạ giữ behavior cũ")
 	}
-	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, s.userService, s.bodyService, s.nutritionService, cfg.Environment, tgAssistant, s.identityRepo, log)
+	s.tgService = telegram.NewService(tgRepo, redisCache, s.authService, s.userService, s.activationSvc, s.bodyService, s.nutritionService, cfg.Environment, tgAssistant, s.identityRepo, log)
 	s.tgHandler = telegram.NewHandler(s.tgService, s.tgClient, cfg, log)
 
 	s.echo.Validator = NewValidator()

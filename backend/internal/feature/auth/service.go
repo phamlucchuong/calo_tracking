@@ -72,6 +72,8 @@ func (s *service) Register(ctx context.Context, req RegisterRequest) (*user.User
 		Email:    req.Email,
 		Name:     req.Name,
 		Password: string(hashedPassword),
+		IsActive: false,
+		Role:     "user",
 	})
 	if err != nil {
 		if db.IsUniqueViolation(err) {
@@ -81,9 +83,11 @@ func (s *service) Register(ctx context.Context, req RegisterRequest) (*user.User
 	}
 
 	return &user.UserResponse{
-		ID:    userResp.ID,
-		Name:  userResp.Name,
-		Email: userResp.Email,
+		ID:       userResp.ID,
+		Name:     userResp.Name,
+		Email:    userResp.Email,
+		IsActive: userResp.IsActive,
+		Role:     userResp.Role,
 	}, nil
 }
 

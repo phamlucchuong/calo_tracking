@@ -19,24 +19,29 @@ func (s *Server) SetupRoutes() {
 	authGroup.POST("/login", s.authHandler.Login)
 	authGroup.POST("/refresh", s.authHandler.RefreshToken)
 	authGroup.POST("/logout", s.authHandler.Logout, auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	authGroup.POST("/activate", s.activationHdl.Activate, auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
 
-	userGroup := v1.Group("/users", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	jwt := auth.JWTAuth(s.cfg, s.log, s.blacklistChecker)
+	requireActive := auth.RequireActive(s.userService, s.log)
+	requireAdmin := auth.RequireAdmin(s.userService, s.log)
+
+	userGroup := v1.Group("/users", jwt, requireActive)
 	userGroup.GET("", s.userHandler.GetAllUsers)
 	userGroup.GET("/:id", s.userHandler.GetUserByID)
 	userGroup.PUT("/:id", s.userHandler.UpdateUser)
 	userGroup.DELETE("/:id", s.userHandler.DeleteUser)
 
-	profileGroup := v1.Group("/profiles", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	profileGroup := v1.Group("/profiles", jwt, requireActive)
 	profileGroup.GET("/me", s.profileHandler.GetMe)
 	profileGroup.PUT("/me", s.profileHandler.UpdateMe)
 
-	bodyGroup := v1.Group("/body", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	bodyGroup := v1.Group("/body", jwt, requireActive)
 	bodyGroup.POST("/measurements", s.bodyHandler.LogMeasurement)
 	bodyGroup.GET("/measurements", s.bodyHandler.ListMeasurements)
 	bodyGroup.GET("/latest", s.bodyHandler.GetLatest)
 	bodyGroup.GET("/trend", s.bodyHandler.GetTrend)
 
-	nutritionGroup := v1.Group("/nutrition", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	nutritionGroup := v1.Group("/nutrition", jwt, requireActive)
 	nutritionGroup.GET("/foods", s.nutritionHandler.SearchFoods)
 	nutritionGroup.POST("/foods", s.nutritionHandler.CreateFood)
 	nutritionGroup.PUT("/foods/:id", s.nutritionHandler.UpdateFood)
@@ -50,10 +55,14 @@ func (s *Server) SetupRoutes() {
 	nutritionGroup.PUT("/targets", s.nutritionHandler.UpsertTarget)
 	nutritionGroup.GET("/summary", s.nutritionHandler.GetSummary)
 
-	tgGroup := v1.Group("/telegram", auth.JWTAuth(s.cfg, s.log, s.blacklistChecker))
+	tgGroup := v1.Group("/telegram", jwt, requireActive)
 	tgGroup.POST("/link-code", s.tgHandler.CreateLinkCode)
 	tgGroup.GET("/account", s.tgHandler.GetAccount)
 	tgGroup.DELETE("/account", s.tgHandler.Unlink)
+
+	adminGroup := v1.Group("/admin", jwt, requireActive, requireAdmin)
+	adminGroup.POST("/activation-keys", s.activationHdl.GenerateKeys)
+	adminGroup.GET("/activation-keys", s.activationHdl.ListKeys)
 
 	// Public: called by Telegram servers, not by users. Authenticity comes
 	// from the middleware chain (secret token, then external identity),

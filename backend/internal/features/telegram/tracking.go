@@ -18,7 +18,7 @@ var vnZone = time.FixedZone("ICT", 7*3600)
 
 // logWeight ghi cân nặng: /can <kg>. Ví dụ: /can 70.5
 func (s *service) logWeight(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
@@ -89,7 +89,7 @@ func mealLabel(mealType string) string {
 
 // logMeal ghi một món: /an <tên món> [số lượng]. Ví dụ: /an phở bò 1
 func (s *service) logMeal(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
@@ -125,7 +125,7 @@ func (s *service) logMeal(ctx context.Context, client BotClient, chatID, telegra
 
 // todaySummary báo cáo nhanh trong ngày: /homnay
 func (s *service) todaySummary(ctx context.Context, client BotClient, chatID, telegramID int64) error {
-	userID, ok, err := s.requireLinked(ctx, client, chatID, telegramID)
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
 	}
