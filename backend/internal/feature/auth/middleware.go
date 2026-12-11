@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"chuongpl/calo-tracking/internal/config"
+	"chuongpl/calo-tracking/internal/feature/user"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 )
 
@@ -134,6 +136,59 @@ func OptionalJWTAuth(cfg *config.Config, checker BlacklistChecker) echo.Middlewa
 
 			c.Set(CtxKeyUserID, userID)
 
+			return next(c)
+		}
+	}
+}
+
+// RequireActive chặn user chưa kích hoạt (is_active=false). Chạy sau JWTAuth:
+// đọc user_id từ context, load user, nếu chưa active trả 403 với mã
+// account_not_activated để client biết cần gọi /auth/activate.
+func RequireActive(users user.Service, log *slog.Logger) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			raw, _ := c.Get(CtxKeyUserID).(string)
+			if raw == "" {
+				return echo.NewHTTPError(http.StatusUnauthorized, "missing authentication token")
+			}
+			userID, err := uuid.Parse(raw)
+			if err != nil {
+				return echo.NewHTTPError(http.StatusUnauthorized, "invalid token claims")
+			}
+			u, err := users.GetByID(c.Request().Context(), userID)
+			if err != nil {
+				log.Warn("active check failed", slog.String("user_id", raw), slog.String("error", err.Error()))
+				return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+			}
+			if !u.IsActive {
+				return echo.NewHTTPError(http.StatusForbidden, "account is not activated")
+			}
+			return next(c)
+		}
+	}
+}
+
+// RequireAdmin chặn user không có role=admin. Chạy sau JWTAuth (+RequireActive
+// nếu muốn): chỉ admin mới được tạo/liệt kê activation key.
+func RequireAdmin(users user.Service, log *slog.Logger) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			raw, _ := c.Get(CtxKeyUserID).(string)
+			if raw == "" {
+				return echo.NewHTTPError(http.StatusUnauthorized, "missing authentication token")
+			}
+			userID, err := uuid.Parse(raw)
+			if err != nil {
+				return echo.NewHTTPError(http.StatusUnauthorized, "invalid token claims")
+			}
+			u, err := users.GetByID(c.Request().Context(), userID)
+			if err != nil {
+				log.Warn("admin check failed", slog.String("user_id", raw), slog.String("error", err.Error()))
+				return echo.NewHTTPError(http.StatusUnauthorized, "unauthorized")
+			}
+			if u.Role != "admin" {
+				return echo.NewHTTPError(http.StatusForbidden, "admin only")
+			}
 			return next(c)
 		}
 	}
