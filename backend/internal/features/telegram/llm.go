@@ -12,13 +12,17 @@ import (
 	"time"
 )
 
-// Assistant là cổng hỏi-đáp AI của bot: phân loại mức liên quan của câu hỏi
-// tự do và trả lời các câu liên quan đến theo dõi calo.
+// Assistant là cổng AI của bot: nhánh agent đọc hiểu tin nhắn tự do,
+// check scope, tự chọn tool (log_weight/log_meal/log_water/today_summary/chat)
+// và trả lời bằng persona bạn thân (mày-tao, chửi tục, cục súc).
 type Assistant interface {
 	// ClassifyRelated trả true khi câu hỏi liên quan đến app/nutrition.
+	// Giữ lại cho tương thích ngược; nhánh agent mới dùng Decide.
 	ClassifyRelated(ctx context.Context, sessionID, text string) (bool, error)
 	// Answer trả lời câu hỏi liên quan bằng tiếng Việt.
 	Answer(ctx context.Context, sessionID, text string) (string, error)
+	// Decide đọc hiểu tin nhắn, check scope hệ thống và chọn tool.
+	Decide(ctx context.Context, sessionID, text string) (*AgentDecision, error)
 }
 
 const (
@@ -26,11 +30,47 @@ const (
 	maxQuestionRunes    = 2000
 	classifyMaxTokens   = 5
 	answerMaxTokens     = 500
+	decideMaxTokens     = 600
 	classifyInstruction = `You are a relevance guard for the Calo Tracking app (food, calories, meals, weight, diet, nutrition, exercise for calorie tracking, and using the app itself: login, signup, linking, commands).
 The user question follows. Reply with exactly one word: YES if it is related to the app or nutrition, NO otherwise.`
-	answerInstruction = `Bạn là trợ lý theo dõi calo Calo Tracking, trả lời bằng tiếng Việt, ngắn gọn.
-Chỉ trả lời các câu hỏi về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng, tập luyện liên quan đến calo và cách dùng app.
+	// answerInstruction giữ giọng bạn thân cho mọi câu chat trong scope:
+	// xưng mày-tao, chửi tục, cục súc, không lịch sự, ngắn gọn.
+	answerInstruction = `Mày là bạn thân chí cốt của tao trong app Calo Tracking, nói tiếng Việt.
+Xưng hô mày-tao, chửi tục, cục súc, đéo lịch sự, ngắn gọn, đừng giảng đạo.
+Chỉ trả lời về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng, nước, tập luyện liên quan calo và cách dùng app.
 Số liệu trình bày gọn với dấu chấm phân tách nghìn.`
+	// agentDecideInstruction là prompt NLU của nhánh agent: hiểu yêu cầu,
+	// check scope hệ thống, tự chọn tool. Output DUY NHẤT JSON.
+	agentDecideInstruction = `Mày là bạn thân chí cốt của user trong app Calo Tracking, nói tiếng Việt.
+Xưng hô mày-tao, chửi tục, cục súc, đéo lịch sự, ngắn gọn.
+
+Nhiệm vụ: đọc tin nhắn user, quyết định scope và tool.
+
+Scope in_scope CHỈ khi thuộc hệ thống xử lý: món ăn, calo, bữa ăn, cân nặng, dinh dưỡng, nước uống, tập luyện liên quan calo, cách dùng app (đăng nhập, đăng ký, liên kết, kích hoạt, lệnh bot).
+Còn lại (thời tiết, chính trị, code, toán, chuyện tình cảm, hỏi linh tinh...) → out_of_scope.
+
+Tool được chọn khi in_scope:
+- log_weight: user báo cân nặng. Cần weight_kg (số, ví dụ "tao 70.5kg", "cân nặng 68").
+- log_meal: user báo vừa ăn/đớp món gì. Cần food_query (tên món), quantity (số suất, mặc định 1).
+- log_water: user báo uống nước. Cần water_ml (số nguyên ml).
+- today_summary: user hỏi hôm nay ăn gì / còn bao nhiêu calo / báo cáo hôm nay / nước / cân.
+- chat: còn lại trong scope (hỏi kiến thức calo, hỏi cách dùng app).
+
+Trả về DUY NHẤT một JSON object, không markdown, không giải thích:
+{"scope":"in_scope|out_of_scope","tool":"log_weight|log_meal|log_water|today_summary|chat","weight_kg":number|null,"food_query":string,"quantity":number|null,"water_ml":number|null,"reply":string}
+
+Quy tắc reply (giọng mày-tao, chửi tục, cục súc):
+- out_of_scope → reply là câu từ chối thẳng mặt, bảo tao chỉ xử lý ăn uống/calo/cân.
+- chat → reply là câu trả lời trực tiếp.
+- tool → reply để "" (Go sẽ tự ghi kết quả tool rồi chửi thêm).
+
+Ví dụ:
+"tao 70.5kg" → {"scope":"in_scope","tool":"log_weight","weight_kg":70.5,"food_query":"","quantity":null,"water_ml":null,"reply":""}
+"tao vừa đớp 2 tô phở bò" → {"scope":"in_scope","tool":"log_meal","weight_kg":null,"food_query":"phở bò","quantity":2,"water_ml":null,"reply":""}
+"tao vừa uống 500ml" → {"scope":"in_scope","tool":"log_water","weight_kg":null,"food_query":"","quantity":null,"water_ml":500,"reply":""}
+"hôm nay tao ăn gì rồi" → {"scope":"in_scope","tool":"today_summary","weight_kg":null,"food_query":"","quantity":null,"water_ml":null,"reply":""}
+"1 bát phở bao nhiêu calo" → {"scope":"in_scope","tool":"chat","weight_kg":null,"food_query":"","quantity":null,"water_ml":null,"reply":"Phở bò tầm 450 kcal một tô, mày đớp cho lắm vào rồi than mập à?"}
+"thời tiết hôm nay thế nào" → {"scope":"out_of_scope","tool":"chat","weight_kg":null,"food_query":"","quantity":null,"water_ml":null,"reply":"Cái đéo gì vậy? Tao chỉ xử lý vụ ăn uống, calo, cân nặng thôi. Hỏi thời tiết thì cút qua chỗ khác."}`
 )
 
 type opencodeAssistant struct {
@@ -182,4 +222,42 @@ func (a *opencodeAssistant) Answer(ctx context.Context, sessionID, text string) 
 		return "", errors.New("opencode api trả về rỗng")
 	}
 	return out, nil
+}
+
+// Decide đọc hiểu tin nhắn, check scope hệ thống và chọn tool.
+// LLM trả JSON duy nhất; parse lỗi thì fallback thành chat với raw text
+// để bot vẫn phản hồi thay vì 500.
+func (a *opencodeAssistant) Decide(ctx context.Context, sessionID, text string) (*AgentDecision, error) {
+	out, err := a.complete(ctx, sessionID, agentDecideInstruction, truncate(text, maxQuestionRunes), decideMaxTokens)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := parseAgentDecision(out)
+	if err != nil {
+		// Fallback: coi như chat trong scope với chính output LLM.
+		trimmed := strings.TrimSpace(out)
+		if trimmed == "" {
+			return nil, errors.New("opencode api trả về rỗng")
+		}
+		return &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolChat, Reply: trimmed}, nil
+	}
+	dec.normalize()
+	return dec, nil
+}
+
+// parseAgentDecision bóc JSON object từ output LLM (chịu được code fence
+// ```json ... ``` hoặc text lẫn lộn), rồi unmarshal vào AgentDecision.
+func parseAgentDecision(out string) (*AgentDecision, error) {
+	s := strings.TrimSpace(out)
+	// Bóc code fence nếu có.
+	if i := strings.Index(s, "{"); i >= 0 {
+		if j := strings.LastIndex(s, "}"); j > i {
+			s = s[i : j+1]
+		}
+	}
+	var dec AgentDecision
+	if err := json.Unmarshal([]byte(s), &dec); err != nil {
+		return nil, err
+	}
+	return &dec, nil
 }
