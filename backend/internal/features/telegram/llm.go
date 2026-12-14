@@ -26,11 +26,15 @@ type Assistant interface {
 }
 
 const (
-	opencodeUserAgent   = "calo-tracking-telegram-bot/0.1.0"
-	maxQuestionRunes    = 2000
-	classifyMaxTokens   = 5
-	answerMaxTokens     = 500
-	decideMaxTokens     = 600
+	opencodeUserAgent = "calo-tracking-telegram-bot/0.1.0"
+	maxQuestionRunes  = 2000
+	classifyMaxTokens = 5
+	// answer/decide cần budget rộng vì model reasoning (muse-spark) đốt
+	// token cho reasoning mã hoá trước khi nhả text: budget chật
+	// (600) khiến gateway cắt ở finish_reason=length với content=null
+	// (đã tái hiện thực tế: 3/6 call Decide bị null).
+	answerMaxTokens = 1000
+	decideMaxTokens = 2000
 	classifyInstruction = `You are a relevance guard for the Calo Tracking app (food, calories, meals, weight, diet, nutrition, exercise for calorie tracking, and using the app itself: login, signup, linking, commands).
 The user question follows. Reply with exactly one word: YES if it is related to the app or nutrition, NO otherwise.`
 	// answerInstruction giữ giọng bạn thân cho mọi câu chat trong scope:
@@ -101,13 +105,16 @@ type chatRequest struct {
 	Stream    bool          `json:"stream"`
 }
 
+type chatChoice struct {
+	FinishReason string `json:"finish_reason"`
+	Message      struct {
+		Content any `json:"content"`
+	} `json:"message"`
+}
+
 type chatResponse struct {
-	Choices []struct {
-		Message struct {
-			Content any `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-	Error *struct {
+	Choices []chatChoice `json:"choices"`
+	Error   *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -124,6 +131,29 @@ func (a *opencodeAssistant) complete(ctx context.Context, sessionID string, syst
 	if a.apiKey == "" {
 		return "", errors.New("thiếu OPENCODE_API_KEY")
 	}
+	// Model reasoning có thể đốt hết budget cho reasoning mã hoá rồi dừng
+	// ở finish_reason=length với content=null (bot thấy "trả về rỗng").
+	// Thử lại 1 lần với budget gấp đôi; content_filter thì không retry.
+	budget := maxTokens
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		out, reason, snippet, err := a.completeOnce(ctx, sessionID, system, userText, budget)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(out) != "" {
+			return out, nil
+		}
+		lastErr = fmt.Errorf("opencode api trả về rỗng (finish_reason=%s, body: %s)", reason, snippet)
+		if reason == "content_filter" {
+			break
+		}
+		budget *= 2
+	}
+	return "", lastErr
+}
+
+func (a *opencodeAssistant) completeOnce(ctx context.Context, sessionID string, system, userText string, maxTokens int) (out, finishReason, snippet string, err error) {
 	body, err := json.Marshal(chatRequest{
 		Model:     a.model,
 		Messages:  []chatMessage{{Role: "system", Content: system}, {Role: "user", Content: userText}},
@@ -131,11 +161,11 @@ func (a *opencodeAssistant) complete(ctx context.Context, sessionID string, syst
 		Stream:    false,
 	})
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.completionsURL(), bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
 	req.Header.Set("x-opencode-session", sessionID)
@@ -145,16 +175,17 @@ func (a *opencodeAssistant) complete(ctx context.Context, sessionID string, syst
 
 	resp, err := a.http.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", err
+		return "", "", "", err
 	}
+	snippet = truncate(string(raw), 300)
 	var data chatResponse
 	if err := json.Unmarshal(raw, &data); err != nil {
-		return "", fmt.Errorf("opencode api http %d: %s", resp.StatusCode, truncate(string(raw), 200))
+		return "", "", snippet, fmt.Errorf("opencode api http %d: %s", resp.StatusCode, snippet)
 	}
 	if resp.StatusCode >= 400 || data.Error != nil {
 		msg := ""
@@ -167,12 +198,12 @@ func (a *opencodeAssistant) complete(ctx context.Context, sessionID string, syst
 		if msg == "" {
 			msg = fmt.Sprintf("http %d", resp.StatusCode)
 		}
-		return "", fmt.Errorf("opencode api: %s", msg)
+		return "", "", snippet, fmt.Errorf("opencode api: %s", msg)
 	}
 	if len(data.Choices) == 0 {
-		return "", errors.New("opencode api trả về rỗng")
+		return "", "", snippet, nil
 	}
-	return contentText(data.Choices[0].Message.Content), nil
+	return contentText(data.Choices[0].Message.Content), data.Choices[0].FinishReason, snippet, nil
 }
 
 func contentText(content any) string {
@@ -183,8 +214,17 @@ func contentText(content any) string {
 		var b strings.Builder
 		for _, part := range c {
 			if m, ok := part.(map[string]any); ok {
+				// Chat Completions: {"type":"text","text":"..."}.
 				if t, ok := m["text"].(string); ok {
 					b.WriteString(t)
+					continue
+				}
+				// Biến thể Responses-style: {"type":"output_text",
+				// "text":{"value":"...",...}}.
+				if obj, ok := m["text"].(map[string]any); ok {
+					if v, ok := obj["value"].(string); ok {
+						b.WriteString(v)
+					}
 				}
 			}
 		}
