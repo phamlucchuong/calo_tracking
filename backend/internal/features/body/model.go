@@ -20,6 +20,11 @@ type BodyMeasurement struct {
 	WaistCm     *float64  `gorm:"type:numeric(5,2)"`
 	ChestCm     *float64  `gorm:"type:numeric(5,2)"`
 	HipCm       *float64  `gorm:"type:numeric(5,2)"`
+	NeckCm      *float64  `gorm:"type:numeric(5,2)"`
+	ThighCm     *float64  `gorm:"type:numeric(5,2)"`
+	BicepCm     *float64  `gorm:"type:numeric(5,2)"`
+	CalfCm      *float64  `gorm:"type:numeric(5,2)"`
+	ForearmCm   *float64  `gorm:"type:numeric(5,2)"`
 	Source      string    `gorm:"type:varchar(20);not null;default:'manual'"`
 	Note        string    `gorm:"type:varchar(500);not null;default:''"`
 	BMISnapshot *float64  `gorm:"type:numeric(4,2);column:bmi"`
