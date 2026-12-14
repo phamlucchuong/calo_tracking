@@ -2,12 +2,15 @@ package telegram
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
 	"chuongpl/calo-tracking/internal/features/body"
 	"chuongpl/calo-tracking/internal/features/nutrition"
+	"chuongpl/calo-tracking/internal/features/profile"
 
 	"github.com/google/uuid"
 )
@@ -71,6 +74,8 @@ const (
 	AgentToolLogMeal     = "log_meal"
 	AgentToolLogWater    = "log_water"
 	AgentToolDailyReport = "daily_report"
+	AgentToolLogMetrics  = "log_body_metrics"
+	AgentToolUpdateGoal  = "update_goal"
 	// Nhóm tài khoản / trợ giúp (không cần kích hoạt).
 	AgentToolSignUp         = "sign_up"
 	AgentToolSignUpHelp     = "sign_up_help"
@@ -104,7 +109,28 @@ type AgentDecision struct {
 	Sex       string   `json:"sex,omitempty"`
 	Birthdate string   `json:"birthdate,omitempty"`
 	HeightCm  *float64 `json:"height_cm,omitempty"`
-	Reply     string   `json:"reply,omitempty"`
+
+	// Mục tiêu.
+	GoalType            string   `json:"goal_type,omitempty"`
+	GoalMode            string   `json:"goal_mode,omitempty"`
+	TargetWeightKg      *float64 `json:"target_weight_kg,omitempty"`
+	GoalTargetDate      string   `json:"goal_target_date,omitempty"`
+	TrainingDaysPerWeek *int     `json:"training_days_per_week,omitempty"`
+	WeeklyRateKg        *float64 `json:"weekly_rate_kg,omitempty"`
+
+	// Số đo cơ thể (cm / %).
+	NeckCm     *float64 `json:"neck_cm,omitempty"`
+	WaistCm    *float64 `json:"waist_cm,omitempty"`
+	ChestCm    *float64 `json:"chest_cm,omitempty"`
+	HipCm      *float64 `json:"hip_cm,omitempty"`
+	ThighCm    *float64 `json:"thigh_cm,omitempty"`
+	BicepCm    *float64 `json:"bicep_cm,omitempty"`
+	CalfCm     *float64 `json:"calf_cm,omitempty"`
+	ForearmCm  *float64 `json:"forearm_cm,omitempty"`
+	BodyFatPct *float64 `json:"body_fat_pct,omitempty"`
+	MuscleKg   *float64 `json:"muscle_kg,omitempty"`
+
+	Reply string `json:"reply,omitempty"`
 }
 
 // normalize chuẩn hoá decision từ LLM: scope/tool viết thường, map alias
@@ -118,6 +144,9 @@ func (d *AgentDecision) normalize() {
 	d.Key = strings.TrimSpace(d.Key)
 	d.Sex = strings.TrimSpace(d.Sex)
 	d.Birthdate = strings.TrimSpace(d.Birthdate)
+	d.GoalType = strings.TrimSpace(d.GoalType)
+	d.GoalMode = strings.TrimSpace(d.GoalMode)
+	d.GoalTargetDate = strings.TrimSpace(d.GoalTargetDate)
 	d.Reply = strings.TrimSpace(d.Reply)
 	if d.Scope != AgentScopeOutOfScope {
 		d.Scope = AgentScopeInScope
@@ -150,6 +179,10 @@ func canonicalAgentTool(tool string) string {
 		return AgentToolChangePassword
 	case AgentToolUpdateProfile, "updateprofile", "update-profile", "profile", "create_profile", "cap_nhat_profile":
 		return AgentToolUpdateProfile
+	case AgentToolUpdateGoal, "updategoal", "update-goal", "goal", "set_goal", "muc_tieu":
+		return AgentToolUpdateGoal
+	case AgentToolLogMetrics, "logmetrics", "log-metrics", "body_metrics", "body_measurements", "measurements", "so_do":
+		return AgentToolLogMetrics
 	}
 	return tool
 }
@@ -160,7 +193,8 @@ func agentToolKnown(tool string) bool {
 		AgentToolDailyReport, AgentToolSignUp, AgentToolSignUpHelp, AgentToolLogin,
 		AgentToolLink, AgentToolActive, AgentToolLogout, AgentToolUnlink,
 		AgentToolChangeUsername, AgentToolChangeEmail, AgentToolChangePassword,
-		AgentToolUpdateProfile, AgentToolStart, AgentToolHelp, AgentToolReadme:
+		AgentToolUpdateProfile, AgentToolUpdateGoal, AgentToolLogMetrics,
+		AgentToolStart, AgentToolHelp, AgentToolReadme:
 		return true
 	}
 	return false
@@ -295,6 +329,10 @@ func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chat
 		return s.execAgentDailyReport(ctx, client, chatID, userID)
 	case AgentToolUpdateProfile:
 		return s.execAgentUpdateProfile(ctx, client, chatID, telegramID, dec)
+	case AgentToolUpdateGoal:
+		return s.execAgentUpdateGoal(ctx, client, chatID, userID, dec)
+	case AgentToolLogMetrics:
+		return s.execAgentLogMetrics(ctx, client, chatID, userID, dec)
 	default:
 		if dec.Reply != "" {
 			return client.SendMessage(ctx, chatID, dec.Reply)
@@ -446,4 +484,212 @@ func (s *service) execAgentUpdateProfile(ctx context.Context, client BotClient, 
 	}
 	st = profileNextStep(st)
 	return s.advanceFlow(ctx, client, chatID, st, profilePrompt(st))
+}
+
+// --- Goal & body metrics tools ------------------------------------------
+
+func canonicalGoalType(s string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case profile.GoalLoseWeight, "lose", "lose-weight", "weight_loss", "giam_can", "giảm cân":
+		return profile.GoalLoseWeight, true
+	case profile.GoalCut, "siết", "siet", "fat_loss":
+		return profile.GoalCut, true
+	case profile.GoalMaintain, "duy trì", "duy tri", "maintain_weight":
+		return profile.GoalMaintain, true
+	case profile.GoalGain, "tăng cân", "tang can", "gain_weight":
+		return profile.GoalGain, true
+	case profile.GoalBulk, "bulking", "tăng cơ", "tang co":
+		return profile.GoalBulk, true
+	}
+	return "", false
+}
+
+func canonicalGoalMode(s string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case profile.GoalModeTraining, "tap", "tập", "workout", "gym":
+		return profile.GoalModeTraining, true
+	case profile.GoalModeWeightOnly, "weight-only", "chi_can", "chỉ cân":
+		return profile.GoalModeWeightOnly, true
+	}
+	return "", false
+}
+
+func goalLabel(goal string) string {
+	switch goal {
+	case profile.GoalLoseWeight:
+		return "giảm cân"
+	case profile.GoalCut:
+		return "siết"
+	case profile.GoalGain:
+		return "tăng cân"
+	case profile.GoalBulk:
+		return "bulking"
+	default:
+		return "duy trì"
+	}
+}
+
+// execAgentUpdateGoal thực thi tool update_goal: ghi cấu hình mục tiêu vào
+// hồ sơ (gộp profile vì nó lái calorie/macro targets).
+func (s *service) execAgentUpdateGoal(ctx context.Context, client BotClient, chatID int64, userID uuid.UUID, dec *AgentDecision) error {
+	if s.profiles == nil {
+		return client.SendMessage(ctx, chatID, "Tính năng mục tiêu đéo khả dụng lúc này, thử lại sau.")
+	}
+	goal, ok := canonicalGoalType(dec.GoalType)
+	if !ok {
+		return client.SendMessage(ctx, chatID, "Mục tiêu đéo rõ. Chọn một cái: giảm cân, siết, duy trì, tăng cân, bulking. Nhắn lại kiểu \"mục tiêu tao là giảm cân, target 70kg trước 2027-03-01, tập 4 buổi/tuần\".")
+	}
+	req := profile.UpdateProfileRequest{GoalType: &goal}
+	if mode, ok := canonicalGoalMode(dec.GoalMode); ok {
+		req.GoalMode = &mode
+	}
+	if dec.TargetWeightKg != nil {
+		req.TargetWeightKg = dec.TargetWeightKg
+	}
+	if dec.GoalTargetDate != "" {
+		req.GoalTargetDate = &dec.GoalTargetDate
+	}
+	if dec.TrainingDaysPerWeek != nil {
+		req.TrainingDaysPerWeek = dec.TrainingDaysPerWeek
+	}
+	if dec.WeeklyRateKg != nil {
+		req.WeeklyRateKg = dec.WeeklyRateKg
+	}
+	p, err := s.profiles.Upsert(ctx, userID, req)
+	if err != nil {
+		if errors.Is(err, profile.ErrInvalidTargetDate) {
+			return client.SendMessage(ctx, chatID, "Ngày hoàn thành phải từ hôm nay trở đi, định dạng YYYY-MM-DD. Nhắn lại tử tế.")
+		}
+		s.log.Error("telegram update goal failed", slog.String("error", err.Error()))
+		return client.SendMessage(ctx, chatID, "Cập nhật mục tiêu thất bại: lỗi hệ thống, thử lại sau.")
+	}
+	return client.SendMessage(ctx, chatID, goalReply(p))
+}
+
+func goalReply(p *profile.ProfileResponse) string {
+	var b strings.Builder
+	b.WriteString("Mục tiêu của mày: " + goalLabel(p.GoalType))
+	if p.GoalMode == profile.GoalModeTraining {
+		b.WriteString(", kèm tập")
+		if p.TrainingDaysPerWeek > 0 {
+			b.WriteString(" " + strconv.Itoa(p.TrainingDaysPerWeek) + " buổi/tuần")
+		}
+	} else {
+		b.WriteString(", chỉ theo dõi cân nặng")
+	}
+	if p.TargetWeightKg != nil {
+		b.WriteString(", target " + fmtNum(*p.TargetWeightKg) + "kg")
+	}
+	if p.GoalTargetDate != nil {
+		b.WriteString(" trước " + *p.GoalTargetDate)
+	}
+	b.WriteString(".")
+	if p.GoalReached {
+		b.WriteString(" Mục tiêu xong rồi, đừng có lười.")
+	} else if p.RemainingKg != nil {
+		b.WriteString(" Còn " + fmtNum(*p.RemainingKg) + "kg")
+		if p.DaysToTarget != nil {
+			b.WriteString(" trong " + strconv.Itoa(*p.DaysToTarget) + " ngày")
+		}
+		if p.RequiredWeeklyRateKg != nil {
+			b.WriteString(", cần ~" + fmtNum(*p.RequiredWeeklyRateKg) + "kg/tuần")
+		}
+		b.WriteString(".")
+	}
+	return b.String()
+}
+
+func inRange(v *float64, min, max float64) bool {
+	return v == nil || (*v >= min && *v <= max)
+}
+
+// execAgentLogMetrics thực thi tool log_body_metrics: ghi vòng đo + %mỡ/cơ.
+// Nếu user không nói cân, lấy cân ở lần đo gần nhất.
+func (s *service) execAgentLogMetrics(ctx context.Context, client BotClient, chatID int64, userID uuid.UUID, dec *AgentDecision) error {
+	if s.body == nil {
+		return client.SendMessage(ctx, chatID, "Tính năng số đo đéo khả dụng lúc này, thử lại sau.")
+	}
+	hasMetric := dec.NeckCm != nil || dec.WaistCm != nil || dec.ChestCm != nil || dec.HipCm != nil ||
+		dec.ThighCm != nil || dec.BicepCm != nil || dec.CalfCm != nil || dec.ForearmCm != nil ||
+		dec.BodyFatPct != nil || dec.MuscleKg != nil
+	if !hasMetric {
+		return client.SendMessage(ctx, chatID, "Mày chưa đưa số đo nào. Nhắn kiểu \"tao 70kg, bụng 85cm, cổ 37cm, đùi 55cm\".")
+	}
+	if !inRange(dec.NeckCm, 10, 100) || !inRange(dec.WaistCm, 20, 250) ||
+		!inRange(dec.ChestCm, 20, 250) || !inRange(dec.HipCm, 20, 250) ||
+		!inRange(dec.ThighCm, 20, 150) || !inRange(dec.BicepCm, 10, 100) ||
+		!inRange(dec.CalfCm, 15, 100) || !inRange(dec.ForearmCm, 10, 80) ||
+		!inRange(dec.BodyFatPct, 2, 70) || !inRange(dec.MuscleKg, 0, 200) {
+		return client.SendMessage(ctx, chatID, "Số đo có cái vô lý rồi, kiểm tra lại đơn vị (cm/kg/%). Đừng có xạo lồn.")
+	}
+
+	weight := 0.0
+	if dec.WeightKg != nil {
+		weight = *dec.WeightKg
+	}
+	if weight < 20 || weight > 300 {
+		if m, err := s.body.Latest(ctx, userID); err == nil {
+			weight = m.WeightKg
+		}
+	}
+	if weight < 20 || weight > 300 {
+		return client.SendMessage(ctx, chatID, "Cần cân nặng để ghi số đo (20-300kg). Nhắn kèm cân, ví dụ \"tao 70kg, bụng 85cm, cổ 37cm\".")
+	}
+
+	src := body.SourceTelegram
+	m, err := s.body.Log(ctx, userID, body.LogMeasurementRequest{
+		WeightKg:   weight,
+		NeckCm:     dec.NeckCm,
+		WaistCm:    dec.WaistCm,
+		ChestCm:    dec.ChestCm,
+		HipCm:      dec.HipCm,
+		ThighCm:    dec.ThighCm,
+		BicepCm:    dec.BicepCm,
+		CalfCm:     dec.CalfCm,
+		ForearmCm:  dec.ForearmCm,
+		BodyFatPct: dec.BodyFatPct,
+		MuscleKg:   dec.MuscleKg,
+		Source:     &src,
+	})
+	if err != nil {
+		return err
+	}
+	return client.SendMessage(ctx, chatID, metricsReply(m))
+}
+
+func metricsReply(m *body.MeasurementResponse) string {
+	var parts []string
+	add := func(label string, v *float64, unit string) {
+		if v != nil {
+			parts = append(parts, label+" "+fmtNum(*v)+unit)
+		}
+	}
+	add("cổ", m.NeckCm, "cm")
+	add("bụng", m.WaistCm, "cm")
+	add("ngực", m.ChestCm, "cm")
+	add("mông", m.HipCm, "cm")
+	add("đùi", m.ThighCm, "cm")
+	add("bắp tay", m.BicepCm, "cm")
+	add("bắp chân", m.CalfCm, "cm")
+	add("cẳng tay", m.ForearmCm, "cm")
+	add("%mỡ", m.BodyFatPct, "%")
+	add("cơ", m.MuscleKg, "kg")
+
+	var b strings.Builder
+	b.WriteString("Ghi số đo xong (cân " + fmtNum(m.WeightKg) + "kg): ")
+	b.WriteString(strings.Join(parts, ", ") + ".")
+	if d := m.Derived; d != nil {
+		if d.BodyFatPct != nil {
+			b.WriteString(" Ước tính ~" + fmtNum(*d.BodyFatPct) + "% mỡ")
+			if d.LeanMassKg != nil {
+				b.WriteString(", khối nạc ~" + fmtNum(*d.LeanMassKg) + "kg")
+			}
+			b.WriteString(".")
+		}
+		if d.WaistHeightRatio != nil {
+			b.WriteString(" WHtR " + fmtNum(*d.WaistHeightRatio) + ".")
+		}
+	}
+	b.WriteString(" Theo dõi tiếp đi, đừng có bỏ giữa chừng.")
+	return b.String()
 }
