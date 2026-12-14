@@ -29,8 +29,8 @@ const (
 	opencodeUserAgent = "calo-tracking-telegram-bot/0.1.0"
 	maxQuestionRunes  = 2000
 	classifyMaxTokens = 5
-	// answer/decide cần budget rộng vì model reasoning (muse-spark) đốt
-	// token cho reasoning mã hoá trước khi nhả text: budget chật
+	// answer/decide cần budget rộng vì model reasoning (muse-spark/deepseek)
+	// đốt token cho reasoning mã hoá trước khi nhả text: budget chật
 	// (600) khiến gateway cắt ở finish_reason=length với content=null
 	// (đã tái hiện thực tế: 3/6 call Decide bị null).
 	answerMaxTokens     = 1000

@@ -26,7 +26,7 @@ OPENCODE_API_BASE_URL = _get(
 OPENCODE_MODEL = (
     os.environ.get("OPENCODE_MODEL")
     or os.environ.get("AGENT_MODEL")  # legacy fallback
-    or "muse-spark-1.3-contributor"
+    or "deepseek-v4.1-flash"
 )
 OPENCODE_MAX_TURNS = int(
     os.environ.get("OPENCODE_MAX_TURNS")

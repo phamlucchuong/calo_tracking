@@ -29,7 +29,7 @@ func stubServer(t *testing.T, bodies []string) (*httptest.Server, *int) {
 const lengthCutoffBody = `{"id":"x","object":"chat.completion","model":"m","choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":null}}]}`
 
 // Model reasoning đôi khi đốt hết budget cho reasoning mã hoá rồi dừng ở
-// finish_reason=length với content=null (tái hiện thật với muse-spark).
+// finish_reason=length với content=null (tái hiện thật với model reasoning).
 // Client phải retry 1 lần với budget gấp đôi thay vì báo rỗng ngay.
 func TestDecideRetriesWhenLengthCutoff(t *testing.T) {
 	srv, calls := stubServer(t, []string{
