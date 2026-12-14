@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"chuongpl/calo-tracking/internal/features/nutrition"
+	"chuongpl/calo-tracking/internal/features/profile"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -378,5 +379,109 @@ func TestAgentDataToolRequiresLogin(t *testing.T) {
 	}
 	if got := bot.last(); !strings.Contains(got, "đăng nhập") {
 		t.Fatalf("data tool must gate on login, got %q", got)
+	}
+}
+
+// Tool read-only xong trong đúng 1 turn: không mở flow.
+func TestAgentReadOnlyToolSingleTurn(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolLogWeight, WeightKg: f64(70)}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	ctx := context.Background()
+	if err := svc.HandleUpdate(ctx, bot, update(100, tgID, "tao 70kg")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := svc.getFlowState(ctx, 100); ok {
+		t.Fatal("read-only tool must not leave a flow open")
+	}
+}
+
+func TestAgentUpdateProfileStartsFlow(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolUpdateProfile}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	ctx := context.Background()
+	if err := svc.HandleUpdate(ctx, bot, update(100, tgID, "cập nhật hồ sơ cho tao")); err != nil {
+		t.Fatal(err)
+	}
+	got := bot.last()
+	if !strings.Contains(got, "Bước 1/4") || !strings.Contains(got, "giới tính") {
+		t.Fatalf("update_profile must open the 4-step flow, got %q", got)
+	}
+	st, ok, _ := svc.getFlowState(ctx, 100)
+	if !ok || st.Flow != "update-profile" || st.Step != "sex" || st.Turn != 1 {
+		t.Fatalf("flow state must start at sex turn 1, got %+v ok=%v", st, ok)
+	}
+}
+
+func TestAgentUpdateProfileFullFlow(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolUpdateProfile}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	ctx := context.Background()
+	fp := svc.profiles.(*fakeProfileSvc)
+	fp.resp = &profile.ProfileResponse{Targets: &profile.TargetsResponse{
+		CalorieTarget: 2200, ProteinG: 150, CarbG: 220, FatG: 70,
+	}}
+
+	steps := []string{"cập nhật hồ sơ cho tao", "nam", "1995-05-01", "70.5", "175"}
+	for i, text := range steps {
+		if err := svc.HandleUpdate(ctx, bot, update(100, tgID, text)); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	got := bot.last()
+	if !strings.Contains(got, "Cập nhật hồ sơ xong") || !strings.Contains(got, "2200") {
+		t.Fatalf("profile flow must apply and report targets, got %q", got)
+	}
+	if fp.upserted == nil || fp.upserted.Sex == nil || *fp.upserted.Sex != "male" ||
+		fp.upserted.WeightKg == nil || *fp.upserted.WeightKg != 70.5 ||
+		fp.upserted.HeightCm == nil || *fp.upserted.HeightCm != 175 {
+		t.Fatalf("profile must be upserted with flow values, got %+v", fp.upserted)
+	}
+	if _, ok, _ := svc.getFlowState(ctx, 100); ok {
+		t.Fatal("profile flow must be cleared after the final turn")
+	}
+}
+
+func TestAgentUpdateProfileDirect(t *testing.T) {
+	dec := &AgentDecision{
+		Scope: AgentScopeInScope, Tool: AgentToolUpdateProfile,
+		Sex: "male", Birthdate: "1995-05-01", WeightKg: f64(70), HeightCm: f64(175),
+	}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	ctx := context.Background()
+	if err := svc.HandleUpdate(ctx, bot, update(100, tgID, "tao nam, sinh 1995-05-01, 70kg, 175cm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Cập nhật hồ sơ xong") {
+		t.Fatalf("full profile must apply in one turn, got %q", got)
+	}
+	if fp := svc.profiles.(*fakeProfileSvc); fp.upserted == nil {
+		t.Fatal("profile must be upserted directly")
+	}
+	if _, ok, _ := svc.getFlowState(ctx, 100); ok {
+		t.Fatal("direct profile apply must not open a flow")
+	}
+}
+
+func TestAgentUpdateProfileRetryAndExit(t *testing.T) {
+	asst := &fakeAssistant{
+		decide: &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolUpdateProfile},
+		exit:   true,
+	}
+	svc, _, _, bot, store := setupWithAssistant(asst, "test")
+	ctx := context.Background()
+	if err := svc.repo.Create(ctx, &TelegramAccount{UserID: uidOf(store), TelegramID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	// Mở flow rồi nhập giới tính sai: assistant báo muốn thoát → abort.
+	for _, text := range []string{"cập nhật hồ sơ", "không rõ"} {
+		if err := svc.HandleUpdate(ctx, bot, update(100, 42, text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := bot.last(); !strings.Contains(got, "dẹp") {
+		t.Fatalf("assistant exit must abort profile flow, got %q", got)
+	}
+	if asst.exitAsked == 0 {
+		t.Fatal("assistant must be asked about exit intent")
 	}
 }
