@@ -190,7 +190,7 @@ func TestAn_NoMatch(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, tgID, "/an mónlạ")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "Không tìm thấy") {
+	if got := bot.last(); !strings.Contains(got, "Đéo tìm thấy") {
 		t.Fatalf("must report no match, got %q", got)
 	}
 }
