@@ -428,6 +428,9 @@ type fakeAssistant struct {
 	classifyErr error
 	answerErr   error
 	answered    int
+	decide      *AgentDecision
+	decideErr   error
+	decided     int
 }
 
 func (f *fakeAssistant) ClassifyRelated(_ context.Context, _, _ string) (bool, error) {
@@ -438,6 +441,27 @@ func (f *fakeAssistant) Answer(_ context.Context, _, _ string) (string, error) {
 	f.answered++
 	return f.answer, f.answerErr
 }
+
+func (f *fakeAssistant) Decide(_ context.Context, _, _ string) (*AgentDecision, error) {
+	f.decided++
+	if f.decideErr != nil {
+		return nil, f.decideErr
+	}
+	if f.classifyErr != nil {
+		return nil, f.classifyErr
+	}
+	if f.decide != nil {
+		return f.decide, nil
+	}
+	// Mặc định cho test cũ: map related/answer sang decision.
+	if !f.related {
+		return &AgentDecision{Scope: AgentScopeOutOfScope, Tool: AgentToolChat, Reply: "out of scope"}, nil
+	}
+	return &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolChat, Reply: f.answer}, nil
+}
+
+func f64(v float64) *float64 { return &v }
+func fi(v int) *int          { return &v }
 
 // ---------------------------------------------------------------- helpers
 
@@ -660,13 +684,13 @@ func TestQuestionLegacyWithoutAssistant(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "chưa hiểu") {
+	if got := bot.last(); !strings.Contains(got, "/tools") {
 		t.Fatalf("linked free text without assistant must keep legacy reply, got %q", got)
 	}
 }
 
 func TestQuestionBlockedWhenUnrelated(t *testing.T) {
-	asst := &fakeAssistant{related: false, answer: "should not be used"}
+	asst := &fakeAssistant{decide: &AgentDecision{Scope: AgentScopeOutOfScope, Tool: AgentToolChat, Reply: agentOutOfScopeReply}}
 	svc, repo, _, bot, store := setupWithAssistant(asst, "test")
 	ctx := context.Background()
 	linkSeed(ctx, t, repo, store, 42, "user@example.com")
@@ -674,8 +698,11 @@ func TestQuestionBlockedWhenUnrelated(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	if !strings.Contains(got, "chưa liên quan") {
-		t.Fatalf("unrelated question must be blocked, got %q", got)
+	if !strings.Contains(got, "đéo") && !strings.Contains(got, "cút") && !strings.Contains(got, "/tools") {
+		t.Fatalf("unrelated question must be blocked with persona, got %q", got)
+	}
+	if asst.decided != 1 {
+		t.Fatal("decide must be called once")
 	}
 	if asst.answered != 0 {
 		t.Fatal("answer must not be called for unrelated question")
@@ -706,7 +733,7 @@ func TestQuestionTooLong(t *testing.T) {
 	if got := bot.last(); !strings.Contains(got, "rút gọn") {
 		t.Fatalf("long question must be shortened, got %q", got)
 	}
-	if asst.answered != 0 {
+	if asst.decided != 0 {
 		t.Fatal("LLM must not be called for overlong question")
 	}
 }
@@ -760,12 +787,27 @@ func TestReadmeShowsBusinessGuideOnly(t *testing.T) {
 }
 
 func TestUnknownCommand(t *testing.T) {
+	// Pre-gate: "/nope" không khớp command nào → fall back sang nhánh agent,
+	// mà agent gate yêu cầu đăng nhập trước.
 	svc, _, _, bot, _ := setup()
 	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/nope")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "/tools") {
-		t.Fatalf("unknown command must hint /tools, got %q", got)
+	if got := bot.last(); !strings.Contains(got, "đăng nhập") {
+		t.Fatalf("unknown command must fall back to agent (login gate), got %q", got)
+	}
+}
+
+func TestPreGateKnownCommands(t *testing.T) {
+	for _, tc := range []struct{ text string }{{"/can 70"}, {"/an phở bò"}, {"/homnay"}, {"/tools"}, {"/help"}, {"/login"}} {
+		if !isKnownCommand(tc.text) {
+			t.Fatalf("%q must be known command", tc.text)
+		}
+	}
+	for _, tc := range []string{"xin chào", "tao 70kg", "/nope", "/lạ"} {
+		if isKnownCommand(tc) {
+			t.Fatalf("%q must fall back to agent", tc)
+		}
 	}
 }
 
