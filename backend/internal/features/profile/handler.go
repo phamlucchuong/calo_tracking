@@ -68,6 +68,9 @@ func (h *Handler) UpdateMe(c *echo.Context) error {
 		if errors.Is(err, ErrInvalidBirthdate) {
 			return pkg.JSONError(c, http.StatusUnprocessableEntity, pkg.CodeValidationError, "invalid birthdate (age must be 10-100)")
 		}
+		if errors.Is(err, ErrInvalidTargetDate) {
+			return pkg.JSONError(c, http.StatusUnprocessableEntity, pkg.CodeValidationError, "invalid goal_target_date (YYYY-MM-DD, today or later)")
+		}
 		h.log.Error("upsert profile failed", slog.String("error", err.Error()))
 		return pkg.JSONError(c, http.StatusInternalServerError, pkg.CodeInternalServerError, "internal server error")
 	}

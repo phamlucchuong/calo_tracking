@@ -84,3 +84,49 @@ func TestBMI(t *testing.T) {
 	assert.Equal(t, 0.0, pkg.BMI(0, 175))
 	assert.Equal(t, 0.0, pkg.BMI(70, 0))
 }
+
+func TestCalorieTargetNewGoals(t *testing.T) {
+	t.Parallel()
+
+	tdee := 2500.0
+	// Giảm cân thường: deficit 550 nhưng clamp 600.
+	assert.InDelta(t, 1950, pkg.CalorieTarget(tdee, pkg.GoalLoseWeight, 0.5), 0.1)
+	// Tăng cân thường: surplus 550 clamp 400.
+	assert.InDelta(t, 2900, pkg.CalorieTarget(tdee, pkg.GoalGain, 0.5), 0.1)
+	// Giảm cân mạnh bị kẹp ở 600.
+	assert.InDelta(t, 1900, pkg.CalorieTarget(tdee, pkg.GoalLoseWeight, 1.0), 0.1)
+
+	p, _, _ := pkg.MacroTargets(70, 1950, pkg.GoalLoseWeight)
+	assert.InDelta(t, 140, p, 0.1)
+	p, _, _ = pkg.MacroTargets(70, 2900, pkg.GoalGain)
+	assert.InDelta(t, 126, p, 0.1)
+}
+
+func TestEstimateBodyFatNavy(t *testing.T) {
+	t.Parallel()
+
+	bf, ok := pkg.EstimateBodyFatNavy(pkg.SexMale, 175, 37, 85, 0)
+	assert.True(t, ok)
+	assert.InDelta(t, 17.7, bf, 0.2)
+
+	bf, ok = pkg.EstimateBodyFatNavy(pkg.SexFemale, 165, 32, 70, 95)
+	assert.True(t, ok)
+	assert.InDelta(t, 24.9, bf, 0.2)
+
+	// Nam: bụng <= cổ → không tính được.
+	_, ok = pkg.EstimateBodyFatNavy(pkg.SexMale, 175, 40, 38, 0)
+	assert.False(t, ok)
+	// Nữ thiếu hông → không tính được.
+	_, ok = pkg.EstimateBodyFatNavy(pkg.SexFemale, 165, 32, 70, 0)
+	assert.False(t, ok)
+}
+
+func TestBodyCompositionDerived(t *testing.T) {
+	t.Parallel()
+
+	assert.InDelta(t, 57.6, pkg.LeanMassKg(70, 17.7), 0.1)
+	assert.InDelta(t, 0.49, pkg.WaistHeightRatio(85, 175), 0.01)
+	assert.InDelta(t, 0.89, pkg.WaistHipRatio(85, 95), 0.01)
+	assert.InDelta(t, 18.8, pkg.FFMI(57.6, 175), 0.15)
+	assert.InDelta(t, 19.1, pkg.NormalizedFFMI(18.8, 175), 0.15)
+}

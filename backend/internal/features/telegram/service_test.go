@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"chuongpl/calo-tracking/internal/feature/auth"
 	"chuongpl/calo-tracking/internal/feature/identity"
 	"chuongpl/calo-tracking/internal/feature/user"
+	"chuongpl/calo-tracking/internal/features/profile"
 	"chuongpl/calo-tracking/internal/pkg"
 	"chuongpl/calo-tracking/internal/platform/cache"
 
@@ -431,6 +433,9 @@ type fakeAssistant struct {
 	decide      *AgentDecision
 	decideErr   error
 	decided     int
+	exit        bool
+	exitErr     error
+	exitAsked   int
 }
 
 func (f *fakeAssistant) ClassifyRelated(_ context.Context, _, _ string) (bool, error) {
@@ -440,6 +445,11 @@ func (f *fakeAssistant) ClassifyRelated(_ context.Context, _, _ string) (bool, e
 func (f *fakeAssistant) Answer(_ context.Context, _, _ string) (string, error) {
 	f.answered++
 	return f.answer, f.answerErr
+}
+
+func (f *fakeAssistant) WantsToExit(_ context.Context, _, _, _, _ string) (bool, error) {
+	f.exitAsked++
+	return f.exit, f.exitErr
 }
 
 func (f *fakeAssistant) Decide(_ context.Context, _, _ string) (*AgentDecision, error) {
@@ -463,6 +473,30 @@ func (f *fakeAssistant) Decide(_ context.Context, _, _ string) (*AgentDecision, 
 func f64(v float64) *float64 { return &v }
 func fi(v int) *int          { return &v }
 
+type fakeProfileSvc struct {
+	upserted  *profile.UpdateProfileRequest
+	resp      *profile.ProfileResponse
+	upsertErr error
+}
+
+func (f *fakeProfileSvc) Get(_ context.Context, _ uuid.UUID) (*profile.ProfileResponse, error) {
+	if f.resp != nil {
+		return f.resp, nil
+	}
+	return &profile.ProfileResponse{}, nil
+}
+
+func (f *fakeProfileSvc) Upsert(_ context.Context, userID uuid.UUID, req profile.UpdateProfileRequest) (*profile.ProfileResponse, error) {
+	f.upserted = &req
+	if f.upsertErr != nil {
+		return nil, f.upsertErr
+	}
+	if f.resp != nil {
+		return f.resp, nil
+	}
+	return &profile.ProfileResponse{UserID: userID}, nil
+}
+
 // ---------------------------------------------------------------- helpers
 
 func setup() (*service, *fakeRepo, *fakeCache, *fakeBot, *userStore) {
@@ -485,6 +519,7 @@ func setupWithAssistant(asst Assistant, env string) (*service, *fakeRepo, *fakeC
 		auth:        &fakeAuth{store: store},
 		users:       &fakeUserSvc{store: store},
 		activations: &fakeActivationSvc{store: store},
+		profiles:    &fakeProfileSvc{},
 		env:         env,
 		assistant:   asst,
 		identities:  newFakeIdentityRepo(),
@@ -612,11 +647,11 @@ func TestLoginCancelledByCommand(t *testing.T) {
 	ctx := context.Background()
 
 	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/login"))
-	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/tools")); err != nil {
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/help")); err != nil {
 		t.Fatal(err)
 	}
 	if got := bot.last(); !strings.Contains(got, "/login") || !strings.Contains(got, "/logout") {
-		t.Fatalf("/tools must list commands, got %q", got)
+		t.Fatalf("/help must list commands, got %q", got)
 	}
 	// Trạng thái login đã hủy: text thường rơi vào pre-gate login.
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "user@example.com")); err != nil {
@@ -653,17 +688,21 @@ func TestLogout(t *testing.T) {
 	}
 }
 
-func TestToolsListsAllCommands(t *testing.T) {
+func TestHelpListsAllCommandsAndDropsTools(t *testing.T) {
 	svc, _, _, bot, _ := setup()
-	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/tools")); err != nil {
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/help")); err != nil {
 		t.Fatal(err)
 	}
 	got := bot.last()
 	for _, cmd := range []string{"/start", "/link", "/login", "/sign-up", "/logout",
-		"/change-username", "/change-email", "/change-password", "/unlink", "/readme", "/tools", "/help"} {
+		"/change-username", "/change-email", "/change-password", "/unlink",
+		"/can", "/an", "/daily-report", "/readme", "/help"} {
 		if !strings.Contains(got, cmd) {
-			t.Fatalf("/tools missing %s, got %q", cmd, got)
+			t.Fatalf("/help missing %s, got %q", cmd, got)
 		}
+	}
+	if strings.Contains(got, "/tools") || strings.Contains(got, "/homnay") {
+		t.Fatalf("/help must not advertise removed commands, got %q", got)
 	}
 }
 
@@ -684,7 +723,7 @@ func TestQuestionLegacyWithoutAssistant(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "/tools") {
+	if got := bot.last(); !strings.Contains(got, "/help") {
 		t.Fatalf("linked free text without assistant must keep legacy reply, got %q", got)
 	}
 }
@@ -698,7 +737,7 @@ func TestQuestionBlockedWhenUnrelated(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	if !strings.Contains(got, "đéo") && !strings.Contains(got, "cút") && !strings.Contains(got, "/tools") {
+	if !strings.Contains(got, "đéo") && !strings.Contains(got, "cút") && !strings.Contains(got, "/help") {
 		t.Fatalf("unrelated question must be blocked with persona, got %q", got)
 	}
 	if asst.decided != 1 {
@@ -774,7 +813,7 @@ func TestReadmeShowsBusinessGuideOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	for _, want := range []string{"Calo Tracking", "/login", "/sign-up", "/tools", "/logout"} {
+	for _, want := range []string{"Calo Tracking", "/login", "/sign-up", "/daily-report", "/help", "/logout"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("/readme missing %q, got %q", want, got)
 		}
@@ -799,12 +838,12 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestPreGateKnownCommands(t *testing.T) {
-	for _, tc := range []struct{ text string }{{"/can 70"}, {"/an phở bò"}, {"/homnay"}, {"/tools"}, {"/help"}, {"/login"}} {
+	for _, tc := range []struct{ text string }{{"/can 70"}, {"/an phở bò"}, {"/daily-report"}, {"/help"}, {"/login"}} {
 		if !isKnownCommand(tc.text) {
 			t.Fatalf("%q must be known command", tc.text)
 		}
 	}
-	for _, tc := range []string{"xin chào", "tao 70kg", "/nope", "/lạ"} {
+	for _, tc := range []string{"xin chào", "tao 70kg", "/nope", "/lạ", "/homnay", "/tools"} {
 		if isKnownCommand(tc) {
 			t.Fatalf("%q must fall back to agent", tc)
 		}
@@ -881,15 +920,73 @@ func TestSignupInvalidEmailAndShortPassword(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "not-an-email")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "đúng định dạng") {
-		t.Fatalf("bad email must be rejected, got %q", got)
+	if got := bot.last(); !strings.Contains(got, "Sai rồi (1/3)") || !strings.Contains(got, "email") {
+		t.Fatalf("bad email must be retried, got %q", got)
 	}
 	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "ok@example.com"))
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "short")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "ít nhất 8 ký tự") {
-		t.Fatalf("short password must be rejected, got %q", got)
+	if got := bot.last(); !strings.Contains(got, "Sai rồi (1/3)") || !strings.Contains(got, "password") {
+		t.Fatalf("short password must be retried, got %q", got)
+	}
+}
+
+func TestSignupRetryAbortsAfterThreeFails(t *testing.T) {
+	svc, _, _, bot, _ := setup()
+	ctx := context.Background()
+
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up"))
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "Someone"))
+	for i := 1; i <= 3; i++ {
+		if err := svc.HandleUpdate(ctx, bot, update(100, 42, "không phải email")); err != nil {
+			t.Fatal(err)
+		}
+		if i < 3 {
+			if got := bot.last(); !strings.Contains(got, strconv.Itoa(i)+"/3") {
+				t.Fatalf("turn %d must show retry count, got %q", i, got)
+			}
+		}
+	}
+	if got := bot.last(); !strings.Contains(got, "dẹp") {
+		t.Fatalf("3rd fail must abort the flow, got %q", got)
+	}
+	if _, ok, _ := svc.getFlowState(ctx, 100); ok {
+		t.Fatal("flow state must be cleared after 3 fails")
+	}
+}
+
+func TestFlowExitByKeyword(t *testing.T) {
+	svc, _, _, bot, _ := setup()
+	ctx := context.Background()
+
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up"))
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "thôi")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "dẹp") {
+		t.Fatalf("exit keyword must abort the flow, got %q", got)
+	}
+	if _, ok, _ := svc.getFlowState(ctx, 100); ok {
+		t.Fatal("flow state must be cleared on exit")
+	}
+}
+
+func TestFlowExitByAssistant(t *testing.T) {
+	asst := &fakeAssistant{exit: true}
+	svc, _, _, bot, _ := setupWithAssistant(asst, "test")
+	ctx := context.Background()
+
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/sign-up"))
+	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "Someone"))
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "câu này đéo phải email")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "dẹp") {
+		t.Fatalf("assistant exit intent must abort the flow, got %q", got)
+	}
+	if asst.exitAsked == 0 {
+		t.Fatal("assistant must be asked to classify exit intent")
 	}
 }
 
@@ -1015,7 +1112,11 @@ func TestChangePasswordWrongCurrent(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "wrongpass")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "chưa đúng") {
-		t.Fatalf("wrong current password must fail, got %q", got)
+	if got := bot.last(); !strings.Contains(got, "Sai rồi (1/3)") {
+		t.Fatalf("wrong current password must be retried, got %q", got)
+	}
+	// Vẫn còn trong flow để nhập lại mật khẩu hiện tại.
+	if _, ok, _ := svc.getFlowState(ctx, 100); !ok {
+		t.Fatal("wrong current password must keep the flow alive")
 	}
 }

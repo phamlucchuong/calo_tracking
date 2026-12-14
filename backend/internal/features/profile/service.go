@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	"chuongpl/calo-tracking/internal/pkg"
@@ -13,8 +14,9 @@ import (
 )
 
 var (
-	ErrProfileNotFound  = errors.New("profile not found")
-	ErrInvalidBirthdate = errors.New("invalid birthdate")
+	ErrProfileNotFound   = errors.New("profile not found")
+	ErrInvalidBirthdate  = errors.New("invalid birthdate")
+	ErrInvalidTargetDate = errors.New("invalid goal target date")
 )
 
 type Service interface {
@@ -53,6 +55,7 @@ func (s *service) Upsert(ctx context.Context, userID uuid.UUID, req UpdateProfil
 			UserID:        userID,
 			ActivityLevel: pkg.ActivityModerate,
 			GoalType:      pkg.GoalMaintain,
+			GoalMode:      pkg.GoalModeWeightOnly,
 			WeeklyRateKg:  0.5,
 		}
 	}
@@ -89,8 +92,26 @@ func (s *service) Upsert(ctx context.Context, userID uuid.UUID, req UpdateProfil
 	if req.GoalType != nil {
 		p.GoalType = *req.GoalType
 	}
+	if req.GoalMode != nil {
+		p.GoalMode = *req.GoalMode
+	}
 	if req.TargetWeightKg != nil {
 		p.TargetWeightKg = req.TargetWeightKg
+	}
+	if req.TrainingDaysPerWeek != nil {
+		p.TrainingDaysPerWeek = *req.TrainingDaysPerWeek
+	}
+	if req.GoalTargetDate != nil {
+		d, err := time.Parse("2006-01-02", *req.GoalTargetDate)
+		if err != nil {
+			return nil, ErrInvalidTargetDate
+		}
+		today := dateOnly(s.now().UTC())
+		if d.Before(today) {
+			return nil, ErrInvalidTargetDate
+		}
+		norm := dateOnly(d)
+		p.GoalTargetDate = &norm
 	}
 	if req.WeeklyRateKg != nil {
 		p.WeeklyRateKg = *req.WeeklyRateKg
@@ -108,21 +129,61 @@ func (s *service) Upsert(ctx context.Context, userID uuid.UUID, req UpdateProfil
 	return toResponse(saved, now), nil
 }
 
+func dateOnly(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
 func toResponse(p *UserProfile, now time.Time) *ProfileResponse {
 	resp := &ProfileResponse{
-		UserID:         p.UserID,
-		Sex:            p.Sex,
-		WeightKg:       p.WeightKg,
-		HeightCm:       p.HeightCm,
-		ActivityLevel:  p.ActivityLevel,
-		GoalType:       p.GoalType,
-		TargetWeightKg: p.TargetWeightKg,
-		WeeklyRateKg:   p.WeeklyRateKg,
-		Onboarded:      p.OnboardedAt != nil,
+		UserID:              p.UserID,
+		Sex:                 p.Sex,
+		WeightKg:            p.WeightKg,
+		HeightCm:            p.HeightCm,
+		ActivityLevel:       p.ActivityLevel,
+		GoalType:            p.GoalType,
+		GoalMode:            p.GoalMode,
+		TargetWeightKg:      p.TargetWeightKg,
+		TrainingDaysPerWeek: p.TrainingDaysPerWeek,
+		WeeklyRateKg:        p.WeeklyRateKg,
+		Onboarded:           p.OnboardedAt != nil,
+	}
+	if resp.GoalMode == "" {
+		resp.GoalMode = pkg.GoalModeWeightOnly
 	}
 	if p.Birthdate != nil {
 		s := p.Birthdate.UTC().Format("2006-01-02")
 		resp.Birthdate = &s
+	}
+	if p.GoalTargetDate != nil {
+		s := p.GoalTargetDate.UTC().Format("2006-01-02")
+		resp.GoalTargetDate = &s
+		today := dateOnly(now)
+		days := int(p.GoalTargetDate.Sub(today).Hours() / 24)
+		if days < 0 {
+			days = 0
+		}
+		resp.DaysToTarget = &days
+	}
+
+	// Tiến độ mục tiêu: khoảng cách còn lại + tốc độ/tuần cần thiết để kịp
+	// ngày hoàn thành. Chỉ để tham khảo, không ép target calo.
+	if p.WeightKg != nil && p.TargetWeightKg != nil {
+		rem := math.Round(math.Abs(*p.TargetWeightKg-*p.WeightKg)*100) / 100
+		resp.RemainingKg = &rem
+		switch p.GoalType {
+		case pkg.GoalLoseWeight, pkg.GoalCut:
+			resp.GoalReached = *p.WeightKg <= *p.TargetWeightKg
+		case pkg.GoalGain, pkg.GoalBulk:
+			resp.GoalReached = *p.WeightKg >= *p.TargetWeightKg
+		default:
+			resp.GoalReached = math.Abs(*p.WeightKg-*p.TargetWeightKg) <= 1
+		}
+	}
+	if resp.DaysToTarget != nil && *resp.DaysToTarget > 0 && resp.RemainingKg != nil {
+		weeks := float64(*resp.DaysToTarget) / 7
+		rate := math.Round((*resp.RemainingKg/weeks)*100) / 100
+		resp.RequiredWeeklyRateKg = &rate
 	}
 
 	// Chỉ tính targets khi đủ 4 mảnh: sex, tuổi, cân, cao.

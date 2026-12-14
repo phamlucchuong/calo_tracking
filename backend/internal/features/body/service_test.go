@@ -37,13 +37,14 @@ func (s *stubRepo) GetLatest(_ context.Context, _ uuid.UUID) (*body.BodyMeasurem
 	return s.latest, nil
 }
 
-// stubProfile cài sẵn HeightCm để test fallback, hoặc nil = chưa có hồ sơ.
+// stubProfile cài sẵn HeightCm/Sex để test fallback, hoặc nil = chưa có hồ sơ.
 type stubProfile struct {
 	height *float64
+	sex    *string
 }
 
 func (s *stubProfile) Get(_ context.Context, _ uuid.UUID) (*profile.ProfileResponse, error) {
-	return &profile.ProfileResponse{HeightCm: s.height}, nil
+	return &profile.ProfileResponse{HeightCm: s.height, Sex: s.sex}, nil
 }
 
 func (s *stubProfile) Upsert(_ context.Context, _ uuid.UUID, _ profile.UpdateProfileRequest) (*profile.ProfileResponse, error) {
@@ -81,6 +82,65 @@ func TestService_Log_FallsBackToProfileHeight(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp.BMI, "không kèm height thì fallback về hồ sơ để tính BMI")
 	assert.InDelta(t, 22.9, *resp.BMI, 0.1)
+}
+
+func TestService_Log_DerivedMetrics(t *testing.T) {
+	t.Parallel()
+	repo := &stubRepo{}
+	svc := body.NewService(repo, &stubProfile{height: fptr(175), sex: strptr("male")}, nil)
+
+	resp, err := svc.Log(context.Background(), uuid.New(), body.LogMeasurementRequest{
+		WeightKg: 70,
+		NeckCm:   fptr(37),
+		WaistCm:  fptr(85),
+		HipCm:    fptr(95),
+		ThighCm:  fptr(55),
+		BicepCm:  fptr(35),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 55.0, *resp.ThighCm, "vòng đùi phải được trả lại")
+	assert.Equal(t, 35.0, *resp.BicepCm, "vòng bắp tay phải được trả lại")
+	require.NotNil(t, resp.Derived)
+	require.NotNil(t, resp.Derived.BodyFatPct)
+	assert.InDelta(t, 17.7, *resp.Derived.BodyFatPct, 0.2)
+	require.NotNil(t, resp.Derived.LeanMassKg)
+	assert.InDelta(t, 57.6, *resp.Derived.LeanMassKg, 0.2)
+	require.NotNil(t, resp.Derived.WaistHeightRatio)
+	assert.InDelta(t, 0.49, *resp.Derived.WaistHeightRatio, 0.01)
+	require.NotNil(t, resp.Derived.WaistHipRatio)
+	assert.InDelta(t, 0.89, *resp.Derived.WaistHipRatio, 0.01)
+	require.NotNil(t, resp.Derived.FFMI)
+	require.NotNil(t, resp.Derived.NormalizedFFMI)
+}
+
+func TestService_Log_DerivedUsesMeasuredBodyFat(t *testing.T) {
+	t.Parallel()
+	repo := &stubRepo{}
+	svc := body.NewService(repo, &stubProfile{height: fptr(175), sex: strptr("male")}, nil)
+
+	resp, err := svc.Log(context.Background(), uuid.New(), body.LogMeasurementRequest{
+		WeightKg:   70,
+		BodyFatPct: fptr(20),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp.Derived)
+	assert.Nil(t, resp.Derived.BodyFatPct, "không đủ vòng đo thì không ước lượng Navy")
+	require.NotNil(t, resp.Derived.LeanMassKg)
+	assert.InDelta(t, 56.0, *resp.Derived.LeanMassKg, 0.1)
+}
+
+func TestService_Log_NoDerivedWithoutProfile(t *testing.T) {
+	t.Parallel()
+	repo := &stubRepo{}
+	svc := body.NewService(repo, nil, nil)
+
+	resp, err := svc.Log(context.Background(), uuid.New(), body.LogMeasurementRequest{
+		WeightKg: 70,
+		NeckCm:   fptr(37),
+		WaistCm:  fptr(85),
+	})
+	require.NoError(t, err)
+	assert.Nil(t, resp.Derived, "thiếu hồ sơ (sex/chiều cao) thì không suy ra chỉ số")
 }
 
 func TestService_Log_RejectsFarFuture(t *testing.T) {

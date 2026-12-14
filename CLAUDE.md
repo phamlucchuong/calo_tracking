@@ -25,7 +25,7 @@ npm run dc:up                          # start Postgres + Redis
 npm run dc:ps                          # check service health
 
 # Backend (npm scripts cd into backend/ for you)
-npm run dev:backend                    # go run ./cmd/server/main.go on :8080
+npm run dev:backend                    # air hot-reload on :8080 (rebuild on .go/.env change)
 cd backend && go build ./...           # compile check
 
 # DB (dev database; migrate CLI auto-falls back to docker if not installed)
@@ -40,7 +40,7 @@ npm run test:backend                     # go test only (no DB reset)
 npm run test:mcp                         # pytest only (no DB reset)
 
 # MCP
-npm run dev:mcp                          # uvicorn on :8001
+npm run dev:mcp                          # uvicorn on :8001, --reload --reload-dir app
 
 # Frontend
 npm run dev:frontend                     # Vite dev server on :3000 (predev kills ports)

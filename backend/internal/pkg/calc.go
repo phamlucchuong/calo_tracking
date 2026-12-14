@@ -20,9 +20,14 @@ const (
 	ActivityActive    = "active"
 	ActivityVeryActiv = "very_active"
 
-	GoalCut      = "cut"
-	GoalMaintain = "maintain"
-	GoalBulk     = "bulk"
+	GoalLoseWeight = "lose_weight"
+	GoalCut        = "cut"
+	GoalMaintain   = "maintain"
+	GoalGain       = "gain"
+	GoalBulk       = "bulk"
+
+	GoalModeWeightOnly = "weight_only"
+	GoalModeTraining   = "training"
 )
 
 // CalcAge tính tuổi tròn theo ngày sinh và mốc now (UTC).
@@ -88,10 +93,18 @@ func CalorieTarget(tdee float64, goal string, weeklyRate float64) float64 {
 		weeklyRate = 0.5
 	}
 	switch goal {
+	case GoalLoseWeight:
+		deficit := weeklyRate * 1100
+		deficit = clamp(deficit, 250, 600)
+		return round1(tdee - deficit)
 	case GoalCut:
 		deficit := weeklyRate * 1100
 		deficit = clamp(deficit, 250, 750)
 		return round1(tdee - deficit)
+	case GoalGain:
+		surplus := weeklyRate * 1100
+		surplus = clamp(surplus, 250, 400)
+		return round1(tdee + surplus)
 	case GoalBulk:
 		surplus := weeklyRate * 1100
 		surplus = clamp(surplus, 250, 500)
@@ -106,9 +119,9 @@ func CalorieTarget(tdee float64, goal string, weeklyRate float64) float64 {
 func MacroTargets(weightKg, calorieTarget float64, goal string) (proteinG, fatG, carbG float64) {
 	var perKg float64
 	switch goal {
-	case GoalCut:
+	case GoalLoseWeight, GoalCut:
 		perKg = 2.0
-	case GoalBulk:
+	case GoalGain, GoalBulk:
 		perKg = 1.8
 	default:
 		perKg = 1.6
@@ -136,6 +149,82 @@ func BMI(weightKg, heightCm float64) float64 {
 	return round1(weightKg / (h * h))
 }
 
+// EstimateBodyFatNavy ước lượng % mỡ bằng công thức US Navy (vòng cổ/bụng/
+// hông + chiều cao). trả ok=false khi thiếu số đo hoặc kết quả vô lý (ngoài
+// 2-70%). sex "male" dùng công thức nam, còn lại dùng công thức nữ.
+func EstimateBodyFatNavy(sex string, heightCm, neckCm, waistCm, hipCm float64) (float64, bool) {
+	if heightCm <= 0 || neckCm <= 0 || waistCm <= 0 {
+		return 0, false
+	}
+	var bf float64
+	if sex == SexMale {
+		if waistCm <= neckCm {
+			return 0, false
+		}
+		denom := 1.0324 - 0.19077*math.Log10(waistCm-neckCm) + 0.15456*math.Log10(heightCm)
+		if denom == 0 {
+			return 0, false
+		}
+		bf = 495/denom - 450
+	} else {
+		if hipCm <= 0 || waistCm+hipCm <= neckCm {
+			return 0, false
+		}
+		denom := 1.29579 - 0.35004*math.Log10(waistCm+hipCm-neckCm) + 0.22100*math.Log10(heightCm)
+		if denom == 0 {
+			return 0, false
+		}
+		bf = 495/denom - 450
+	}
+	if bf < 2 || bf > 70 {
+		return 0, false
+	}
+	return round1(bf), true
+}
+
+// LeanMassKg = cân nặng * (1 - %mỡ/100).
+func LeanMassKg(weightKg, bodyFatPct float64) float64 {
+	if weightKg <= 0 || bodyFatPct < 0 || bodyFatPct >= 100 {
+		return 0
+	}
+	return round1(weightKg * (1 - bodyFatPct/100))
+}
+
+// WaistHeightRatio = vòng bụng / chiều cao (ngưỡng tham khảo < 0.5).
+func WaistHeightRatio(waistCm, heightCm float64) float64 {
+	if waistCm <= 0 || heightCm <= 0 {
+		return 0
+	}
+	return round2(waistCm / heightCm)
+}
+
+// WaistHipRatio = vòng bụng / vòng hông.
+func WaistHipRatio(waistCm, hipCm float64) float64 {
+	if waistCm <= 0 || hipCm <= 0 {
+		return 0
+	}
+	return round2(waistCm / hipCm)
+}
+
+// FFMI (Fat-Free Mass Index) = khối nạc / chiều cao(m)^2.
+func FFMI(leanMassKg, heightCm float64) float64 {
+	if leanMassKg <= 0 || heightCm <= 0 {
+		return 0
+	}
+	h := heightCm / 100
+	return round1(leanMassKg / (h * h))
+}
+
+// NormalizedFFMI chuẩn hoá FFMI về chiều cao 1.8m để so sánh giữa các chiều
+// cao khác nhau.
+func NormalizedFFMI(ffmi, heightCm float64) float64 {
+	if ffmi <= 0 || heightCm <= 0 {
+		return 0
+	}
+	h := heightCm / 100
+	return round1(ffmi + 6.1*(1.8-h))
+}
+
 func clamp(v, min, max float64) float64 {
 	if v < min {
 		return min
@@ -148,4 +237,8 @@ func clamp(v, min, max float64) float64 {
 
 func round1(v float64) float64 {
 	return math.Round(v*10) / 10
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
 }

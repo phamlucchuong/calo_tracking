@@ -36,7 +36,6 @@ var publicCommands = map[string]bool{
 	"login":   true,
 	"sign-up": true,
 	"active":  true,
-	"tools":   true,
 	"help":    true,
 	"readme":  true,
 }

@@ -134,4 +134,65 @@ func TestService_Get_NoTargetsWhenIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, resp.Targets, "thiếu cân/cao/tuổi/sex thì chưa tính targets")
 	assert.False(t, resp.Onboarded)
+	assert.Equal(t, profile.GoalModeWeightOnly, resp.GoalMode, "row cũ thiếu goal_mode phải fallback weight_only")
 }
+
+func TestService_Upsert_GoalConfigAndProgress(t *testing.T) {
+	t.Parallel()
+	bd := time.Date(1990, 1, 1, 0, 0, 0, 0, time.UTC)
+	uid := uuid.New()
+	repo := &stubRepo{row: &profile.UserProfile{
+		UserID:        uid,
+		Sex:           strptr("male"),
+		Birthdate:     &bd,
+		WeightKg:      fptr(80),
+		HeightCm:      fptr(175),
+		ActivityLevel: "moderate",
+		GoalType:      "maintain",
+		WeeklyRateKg:  0.5,
+	}}
+	svc := profile.NewService(repo, nil)
+	targetDate := time.Now().UTC().AddDate(0, 0, 70).Format("2006-01-02")
+
+	resp, err := svc.Upsert(context.Background(), uid, profile.UpdateProfileRequest{
+		GoalType:            strptr(profile.GoalLoseWeight),
+		GoalMode:            strptr(profile.GoalModeTraining),
+		TargetWeightKg:      fptr(70),
+		GoalTargetDate:      &targetDate,
+		TrainingDaysPerWeek: intptr(4),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, profile.GoalLoseWeight, resp.GoalType)
+	assert.Equal(t, profile.GoalModeTraining, resp.GoalMode)
+	assert.Equal(t, 4, resp.TrainingDaysPerWeek)
+	require.NotNil(t, resp.GoalTargetDate)
+	assert.Equal(t, targetDate, *resp.GoalTargetDate)
+	require.NotNil(t, resp.DaysToTarget)
+	assert.InDelta(t, 70, *resp.DaysToTarget, 1)
+	require.NotNil(t, resp.RemainingKg)
+	assert.InDelta(t, 10, *resp.RemainingKg, 0.01)
+	require.NotNil(t, resp.RequiredWeeklyRateKg)
+	assert.InDelta(t, 1.0, *resp.RequiredWeeklyRateKg, 0.01)
+	assert.False(t, resp.GoalReached)
+	require.NotNil(t, resp.Targets)
+	assert.Less(t, resp.Targets.CalorieTarget, resp.Targets.TDEE, "giảm cân phải dưới TDEE")
+}
+
+func TestService_Upsert_InvalidTargetDate(t *testing.T) {
+	t.Parallel()
+	svc := profile.NewService(&stubRepo{}, nil)
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")
+
+	_, err := svc.Upsert(context.Background(), uuid.New(), profile.UpdateProfileRequest{
+		GoalTargetDate: &yesterday,
+	})
+	assert.ErrorIs(t, err, profile.ErrInvalidTargetDate)
+
+	bad := "14-12-2026"
+	_, err = svc.Upsert(context.Background(), uuid.New(), profile.UpdateProfileRequest{
+		GoalTargetDate: &bad,
+	})
+	assert.ErrorIs(t, err, profile.ErrInvalidTargetDate)
+}
+
+func intptr(i int) *int { return &i }

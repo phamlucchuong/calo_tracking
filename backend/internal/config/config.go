@@ -59,7 +59,7 @@ func LoadConfig() (*Config, error) {
 	viper.SetDefault("TELEGRAM_WEBHOOK_SECRET", "")
 	viper.SetDefault("OPENCODE_API_KEY", "")
 	viper.SetDefault("OPENCODE_API_BASE_URL", "https://opencode.ai/inference/go/openai/v1")
-	viper.SetDefault("OPENCODE_MODEL", "muse-spark-1.3-contributor")
+	viper.SetDefault("OPENCODE_MODEL", "deepseek-v4.1-flash")
 
 	_ = viper.ReadInConfig()
 

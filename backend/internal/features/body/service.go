@@ -61,6 +61,11 @@ func (s *service) Log(ctx context.Context, userID uuid.UUID, req LogMeasurementR
 		WaistCm:    req.WaistCm,
 		ChestCm:    req.ChestCm,
 		HipCm:      req.HipCm,
+		NeckCm:     req.NeckCm,
+		ThighCm:    req.ThighCm,
+		BicepCm:    req.BicepCm,
+		CalfCm:     req.CalfCm,
+		ForearmCm:  req.ForearmCm,
 		Source:     SourceManual,
 	}
 	if req.Source != nil {
@@ -86,7 +91,9 @@ func (s *service) Log(ctx context.Context, userID uuid.UUID, req LogMeasurementR
 	if err != nil {
 		return nil, err
 	}
-	return toResponse(saved), nil
+	resp := toResponse(saved)
+	enrichMeasurement(s.profileOf(ctx, userID), saved, resp)
+	return resp, nil
 }
 
 func (s *service) List(ctx context.Context, userID uuid.UUID, from, to *time.Time, limit int) ([]*MeasurementResponse, error) {
@@ -101,8 +108,11 @@ func (s *service) List(ctx context.Context, userID uuid.UUID, from, to *time.Tim
 		return nil, err
 	}
 	out := make([]*MeasurementResponse, 0, len(rows))
+	p := s.profileOf(ctx, userID)
 	for _, r := range rows {
-		out = append(out, toResponse(r))
+		resp := toResponse(r)
+		enrichMeasurement(p, r, resp)
+		out = append(out, resp)
 	}
 	return out, nil
 }
@@ -115,7 +125,9 @@ func (s *service) Latest(ctx context.Context, userID uuid.UUID) (*MeasurementRes
 		}
 		return nil, err
 	}
-	return toResponse(m), nil
+	resp := toResponse(m)
+	enrichMeasurement(s.profileOf(ctx, userID), m, resp)
+	return resp, nil
 }
 
 func (s *service) Trend(ctx context.Context, userID uuid.UUID, days int) (*TrendResponse, error) {
@@ -172,9 +184,86 @@ func toResponse(m *BodyMeasurement) *MeasurementResponse {
 		WaistCm:    m.WaistCm,
 		ChestCm:    m.ChestCm,
 		HipCm:      m.HipCm,
+		NeckCm:     m.NeckCm,
+		ThighCm:    m.ThighCm,
+		BicepCm:    m.BicepCm,
+		CalfCm:     m.CalfCm,
+		ForearmCm:  m.ForearmCm,
 		Source:     m.Source,
 		Note:       m.Note,
 		BMI:        m.BMISnapshot,
+	}
+}
+
+// profileOf lấy hồ sơ để bổ sung chiều cao/sex cho các chỉ số suy ra.
+// Lỗi/không có hồ sơ chỉ làm thiếu metric, không chặn việc trả measurement.
+func (s *service) profileOf(ctx context.Context, userID uuid.UUID) *profile.ProfileResponse {
+	if s.profileSvc == nil {
+		return nil
+	}
+	p, err := s.profileSvc.Get(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	return p
+}
+
+// enrichMeasurement tính các chỉ số dẫn xuất từ số đo + hồ sơ (không lưu DB):
+// %mỡ US Navy, khối nạc, WHtR, WHR, FFMI.
+func enrichMeasurement(p *profile.ProfileResponse, m *BodyMeasurement, r *MeasurementResponse) {
+	var sex string
+	height := m.HeightCm
+	if p != nil {
+		if height == nil {
+			height = p.HeightCm
+		}
+		if p.Sex != nil {
+			sex = *p.Sex
+		}
+	}
+
+	d := &DerivedMetrics{}
+	if height != nil && sex != "" && m.NeckCm != nil && m.WaistCm != nil {
+		hip := 0.0
+		if m.HipCm != nil {
+			hip = *m.HipCm
+		}
+		if bf, ok := pkg.EstimateBodyFatNavy(sex, *height, *m.NeckCm, *m.WaistCm, hip); ok {
+			d.BodyFatPct = &bf
+		}
+	}
+
+	bf := m.BodyFatPct
+	if bf == nil {
+		bf = d.BodyFatPct
+	}
+	if bf != nil {
+		if lm := pkg.LeanMassKg(m.WeightKg, *bf); lm > 0 {
+			d.LeanMassKg = &lm
+			if height != nil {
+				if ff := pkg.FFMI(lm, *height); ff > 0 {
+					d.FFMI = &ff
+					nf := pkg.NormalizedFFMI(ff, *height)
+					d.NormalizedFFMI = &nf
+				}
+			}
+		}
+	}
+
+	if height != nil && m.WaistCm != nil {
+		if v := pkg.WaistHeightRatio(*m.WaistCm, *height); v > 0 {
+			d.WaistHeightRatio = &v
+		}
+	}
+	if m.WaistCm != nil && m.HipCm != nil {
+		if v := pkg.WaistHipRatio(*m.WaistCm, *m.HipCm); v > 0 {
+			d.WaistHipRatio = &v
+		}
+	}
+
+	if d.BodyFatPct != nil || d.LeanMassKg != nil || d.WaistHeightRatio != nil ||
+		d.WaistHipRatio != nil || d.FFMI != nil {
+		r.Derived = d
 	}
 }
 

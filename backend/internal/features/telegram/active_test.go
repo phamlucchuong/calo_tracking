@@ -75,7 +75,7 @@ func TestActiveCommand_InvalidKey(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 44, "/active BAD")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "không đúng") {
+	if got := bot.last(); !strings.Contains(got, "đéo đúng") {
 		t.Fatalf("bad key must be rejected, got %q", got)
 	}
 }
@@ -91,7 +91,7 @@ func TestActiveCommand_UsedKey(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 45, "/active USED")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "đã được sử dụng") {
+	if got := bot.last(); !strings.Contains(got, "xài rồi") {
 		t.Fatalf("used key must be rejected, got %q", got)
 	}
 }
@@ -104,7 +104,7 @@ func TestActiveCommand_AlreadyActive(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 46, "/active ANYKEY")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "đã được kích hoạt") {
+	if got := bot.last(); !strings.Contains(got, "active rồi") {
 		t.Fatalf("active user must be told so, got %q", got)
 	}
 }
@@ -142,7 +142,7 @@ func TestSignupThenGatedUntilActive(t *testing.T) {
 	if u == nil || u.IsActive {
 		t.Fatal("fresh signup must be inactive")
 	}
-	if err := svc.HandleUpdate(ctx, bot, update(100, 48, "/homnay")); err != nil {
+	if err := svc.HandleUpdate(ctx, bot, update(100, 48, "/daily-report")); err != nil {
 		t.Fatal(err)
 	}
 	if got := bot.last(); !strings.Contains(got, "/active") {

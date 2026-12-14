@@ -131,7 +131,7 @@ async def test_chat_completions_sends_bearer_and_session():
     data = await chat_completions(
         [{"role": "user", "content": "ping"}],
         api_key="oc_sk_test",
-        model="muse-spark-1.3-contributor",
+        model="deepseek-v4.1-flash",
         session_id="sess-123",
         transport=httpx.MockTransport(handler),
     )
