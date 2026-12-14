@@ -45,7 +45,7 @@ func (s *service) logWeight(ctx context.Context, client BotClient, chatID, teleg
 	if m.BMI != nil {
 		msg += " (BMI " + fmtNum(*m.BMI) + ")"
 	}
-	msg += " Ăn uống cho tử tế vào, đừng để tao nhắc."
+	msg += " Ăn uống cho tử tế vào, đừng để bố m nhắc. Mày cút."
 	return client.SendMessage(ctx, chatID, msg)
 }
 
@@ -110,7 +110,7 @@ func (s *service) logMeal(ctx context.Context, client BotClient, chatID, telegra
 		return err
 	}
 	if len(foods) == 0 {
-		return client.SendMessage(ctx, chatID, "Đéo tìm thấy món \""+query+"\" trong từ điển. Vào app thêm món custom rồi thử lại.")
+		return client.SendMessage(ctx, chatID, "Đéo tìm thấy món \""+query+"\" trong từ điển. Vào app thêm món custom rồi thử lại, mày cút.")
 	}
 	f := foods[0]
 	mealType := mealTypeByHour(time.Now())
@@ -123,7 +123,7 @@ func (s *service) logMeal(ctx context.Context, client BotClient, chatID, telegra
 		return err
 	}
 	msg := "Đã ghi " + fmtNum(qty) + " " + f.ServingDesc + " " + m.Name +
-		" (~" + fmtNum(m.Kcal) + " kcal) vào bữa " + mealLabel(mealType) + ". Ăn cho lắm vào rồi than mập."
+		" (~" + fmtNum(m.Kcal) + " kcal) vào bữa " + mealLabel(mealType) + ". Ăn cho lắm vào rồi than mập. Mày cút."
 	return client.SendMessage(ctx, chatID, msg)
 }
 
@@ -137,7 +137,7 @@ func (s *service) dailyReport(ctx context.Context, client BotClient, chatID, tel
 	if err != nil {
 		return err
 	}
-	return client.SendMessage(ctx, chatID, text+"\n\nĐấy, nhìn mà tự sửa đi, đừng để tao nhắc.")
+	return client.SendMessage(ctx, chatID, text+"\n\nĐấy, nhìn mà tự sửa đi, đừng để bố m nhắc. Mày cút.")
 }
 
 // buildDailyReport dựng báo cáo đầy đủ: tổng calo/dinh dưỡng/nước/cân +

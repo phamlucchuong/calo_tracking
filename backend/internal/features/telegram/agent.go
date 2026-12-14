@@ -208,34 +208,34 @@ func agentToolKnown(tool string) bool {
 // Persona bạn thân: xưng hô mày-tao, chửi tục, cục súc, không lịch sự.
 // Mọi reply từ nhánh agent (chat/tool/out-of-scope) đều dùng giọng này,
 // kể cả câu từ chối ngoài phạm vi.
-const agentOutOfScopeReply = "Cái đéo gì vậy? Tao chỉ xử lý vụ ăn uống, calo, cân nặng, nước nôi với mấy cái lệnh của app này thôi. Mày hỏi linh tinh thì tao chịu, cút qua chỗ khác mà hỏi. Muốn biết tao làm được gì thì gõ /help."
+const agentOutOfScopeReply = "Cái đéo gì vậy? Bố m chỉ xử lý vụ ăn uống, calo, cân nặng, nước nôi với mấy cái lệnh của app này thôi. Mày hỏi linh tinh thì bố m chịu, cút qua chỗ khác mà hỏi. Muốn biết bố m làm được gì thì gõ /help. Mày cút."
 
 // agentAccountHelpReply là câu trả lời cố định cho câu hỏi "tạo tài khoản
 // thế nào", giữ đúng giọng điệu yêu cầu.
-const agentAccountHelpReply = "Muốn tạo acc thì vào chỗ đăng ký, nhập mail với pass rồi bấm cái là xong, dễ vcl mà cũng hỏi à? Hoặc gõ /start rồi làm theo hướng dẫn để tạo tài khoản, dễ vcl mà mày cũng hỏi à?"
+const agentAccountHelpReply = "Muốn tạo acc thì vào chỗ đăng ký, nhập mail với pass rồi bấm cái là xong, dễ vcl mà cũng hỏi à? Hoặc gõ /start rồi làm theo hướng dẫn để tạo tài khoản, dễ vcl mà mày cũng hỏi à? Mày cút."
 
-const agentLegacyNoAIReply = "Tao đéo hiểu mày nói gì. Gõ /help mà xem tao làm được gì rồi nhắn lại cho tử tế."
-const agentTooLongReply = "Nhắn dài dòng vãi lồn, rút gọn lại coi. Tao lười đọc lắm."
+const agentLegacyNoAIReply = "Tao đéo hiểu mày nói gì. Gõ /help mà xem bố m làm được gì rồi nhắn lại cho tử tế, mày cút."
+const agentTooLongReply = "Nhắn dài dòng vãi lồn, rút gọn lại coi. Bố m lười đọc lắm, mày cút."
 
 func rudeWeightReply(weight float64, bmi *float64) string {
 	msg := "Ghi rồi đấy, mày " + fmtNum(weight) + " kg."
 	if bmi != nil {
 		msg += " (BMI " + fmtNum(*bmi) + ")"
 	}
-	return msg + " Nhớ ăn cho tử tế vào, đừng để tao phải chửi."
+	return msg + " Nhớ ăn cho tử tế vào, đừng để bố m phải chửi. Mày cút."
 }
 
 func rudeMealReply(qty float64, serving, name string, kcal float64, label string) string {
 	return "Ghi rồi, mày đớp " + fmtNum(qty) + " " + serving + " " + name +
-		" (~" + fmtNum(kcal) + " kcal) vào bữa " + label + ". Ăn cho lắm vào rồi than mập, đéo ai cứu được mày đâu."
+		" (~" + fmtNum(kcal) + " kcal) vào bữa " + label + ". Ăn cho lắm vào rồi than mập, đéo ai cứu được mày đâu. Mày cút."
 }
 
 func rudeMealNotFoundReply(query string) string {
-	return "Đéo tìm thấy món \"" + query + "\" trong từ điển. Vào app thêm món custom rồi nhắn lại, đừng có bịa món ra."
+	return "Đéo tìm thấy món \"" + query + "\" trong từ điển. Vào app thêm món custom rồi nhắn lại, đừng có bịa món ra, mày cút."
 }
 
 func rudeWaterReply(ml int) string {
-	return "Ghi rồi, mày nốc " + strconv.Itoa(ml) + "ml nước. Uống cho đủ vào, đừng để tao phải nhắc."
+	return "Ghi rồi, mày nốc " + strconv.Itoa(ml) + "ml nước. Uống cho đủ vào, đừng để bố m phải nhắc. Mày cút."
 }
 
 // agentCommand dựng câu lệnh để tái dùng handleCommand cho tool tài khoản,
@@ -376,10 +376,10 @@ func (s *service) execAgentLogin(ctx context.Context, client BotClient, chatID, 
 func (s *service) execAgentLogWeight(ctx context.Context, client BotClient, chatID int64, userID uuid.UUID, dec *AgentDecision) error {
 	w, ok := agentWeight(dec)
 	if !ok {
-		return client.SendMessage(ctx, chatID, "Cân nặng đâu? Nhắn kiểu \"tao 70.5kg\" hoặc gõ /can <kg>. Ví dụ: /can 70.5. Đừng có nhắn nhảm.")
+		return client.SendMessage(ctx, chatID, "Cân nặng đâu? Nhắn kiểu \"tao 70.5kg\" hoặc gõ /can <kg>. Ví dụ: /can 70.5. Đừng có nhắn nhảm, thằng em.")
 	}
 	if w < 20 || w > 300 {
-		return client.SendMessage(ctx, chatID, "Mày bịa à, cân nặng phải từ 20-300kg. Nhắn lại cho tử tế: \"tao 70.5kg\".")
+		return client.SendMessage(ctx, chatID, "Mày bịa à, cân nặng phải từ 20-300kg. Nhắn lại cho tử tế: \"tao 70.5kg\". Mày cút.")
 	}
 	if s.body == nil {
 		return client.SendMessage(ctx, chatID, "Tính năng cân đéo khả dụng lúc này, thử lại sau.")
@@ -407,7 +407,7 @@ func (s *service) execAgentLogMeal(ctx context.Context, client BotClient, chatID
 		qty = *dec.Quantity
 	}
 	if query == "" {
-		return client.SendMessage(ctx, chatID, "Mày đớp món gì thì nói tên ra, ví dụ \"tao vừa ăn phở bò\". Đừng có ú ớ.")
+		return client.SendMessage(ctx, chatID, "Mày đớp món gì thì nói tên ra, ví dụ \"tao vừa ăn phở bò\". Đừng có ú ớ, mày cút.")
 	}
 	if s.meals == nil {
 		return client.SendMessage(ctx, chatID, "Tính năng ghi món đéo khả dụng lúc này, thử lại sau.")
@@ -439,7 +439,7 @@ func (s *service) execAgentLogWater(ctx context.Context, client BotClient, chatI
 		ml = *dec.WaterMl
 	}
 	if ml < 10 || ml > 3000 {
-		return client.SendMessage(ctx, chatID, "Uống bao nhiêu ml thì nói rõ ra, ví dụ \"tao vừa uống 500ml\". Từ 10-3000ml thôi, đừng có xạo lồn.")
+		return client.SendMessage(ctx, chatID, "Uống bao nhiêu ml thì nói rõ ra, ví dụ \"tao vừa uống 500ml\". Từ 10-3000ml thôi, đừng có xạo lồn, nhóc ác.")
 	}
 	if s.meals == nil {
 		return client.SendMessage(ctx, chatID, "Tính năng ghi nước đéo khả dụng lúc này, thử lại sau.")
@@ -456,7 +456,7 @@ func (s *service) execAgentDailyReport(ctx context.Context, client BotClient, ch
 	if err != nil {
 		return err
 	}
-	return client.SendMessage(ctx, chatID, text+"\n\nNhìn cái bảng đó mà tự sửa đi, đừng để tao nhắc.")
+	return client.SendMessage(ctx, chatID, text+"\n\nNhìn cái bảng đó mà tự sửa đi, đừng để bố m nhắc. Mày cút.")
 }
 
 // execAgentUpdateProfile thực thi tool update_profile: field nào agent đã
@@ -464,7 +464,7 @@ func (s *service) execAgentDailyReport(ctx context.Context, client BotClient, ch
 // cân → cao) với retry/exit như các flow khác.
 func (s *service) execAgentUpdateProfile(ctx context.Context, client BotClient, chatID, telegramID int64, dec *AgentDecision) error {
 	if s.profiles == nil {
-		return client.SendMessage(ctx, chatID, "Tính năng hồ sơ đéo khả dụng lúc này, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Tính năng hồ sơ đéo khả dụng lúc này, thử lại sau. Mày cút.")
 	}
 	st := flowState{Flow: "update-profile"}
 	if sex, ok := parseSex(dec.Sex); ok {
@@ -537,7 +537,7 @@ func (s *service) execAgentUpdateGoal(ctx context.Context, client BotClient, cha
 	}
 	goal, ok := canonicalGoalType(dec.GoalType)
 	if !ok {
-		return client.SendMessage(ctx, chatID, "Mục tiêu đéo rõ. Chọn một cái: giảm cân, siết, duy trì, tăng cân, bulking. Nhắn lại kiểu \"mục tiêu tao là giảm cân, target 70kg trước 2027-03-01, tập 4 buổi/tuần\".")
+		return client.SendMessage(ctx, chatID, "Mục tiêu đéo rõ. Chọn một cái: giảm cân, siết, duy trì, tăng cân, bulking. Nhắn lại kiểu \"mục tiêu tao là giảm cân, target 70kg trước 2027-03-01, tập 4 buổi/tuần\", đừng có ú ớ.")
 	}
 	req := profile.UpdateProfileRequest{GoalType: &goal}
 	if mode, ok := canonicalGoalMode(dec.GoalMode); ok {
@@ -558,10 +558,10 @@ func (s *service) execAgentUpdateGoal(ctx context.Context, client BotClient, cha
 	p, err := s.profiles.Upsert(ctx, userID, req)
 	if err != nil {
 		if errors.Is(err, profile.ErrInvalidTargetDate) {
-			return client.SendMessage(ctx, chatID, "Ngày hoàn thành phải từ hôm nay trở đi, định dạng YYYY-MM-DD. Nhắn lại tử tế.")
+			return client.SendMessage(ctx, chatID, "Ngày hoàn thành phải từ hôm nay trở đi, định dạng YYYY-MM-DD. Nhắn lại tử tế, mày cút.")
 		}
 		s.log.Error("telegram update goal failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Cập nhật mục tiêu thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
+		return client.SendMessage(ctx, chatID, "Cập nhật mục tiêu thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày, đừng có khóc.")
 	}
 	return client.SendMessage(ctx, chatID, goalReply(p))
 }
@@ -613,14 +613,14 @@ func (s *service) execAgentLogMetrics(ctx context.Context, client BotClient, cha
 		dec.ThighCm != nil || dec.BicepCm != nil || dec.CalfCm != nil || dec.ForearmCm != nil ||
 		dec.BodyFatPct != nil || dec.MuscleKg != nil
 	if !hasMetric {
-		return client.SendMessage(ctx, chatID, "Mày chưa đưa số đo nào. Nhắn kiểu \"tao 70kg, bụng 85cm, cổ 37cm, đùi 55cm\".")
+		return client.SendMessage(ctx, chatID, "Mày chưa đưa số đo nào. Nhắn kiểu \"tao 70kg, bụng 85cm, cổ 37cm, đùi 55cm\", mày cút.")
 	}
 	if !inRange(dec.NeckCm, 10, 100) || !inRange(dec.WaistCm, 20, 250) ||
 		!inRange(dec.ChestCm, 20, 250) || !inRange(dec.HipCm, 20, 250) ||
 		!inRange(dec.ThighCm, 20, 150) || !inRange(dec.BicepCm, 10, 100) ||
 		!inRange(dec.CalfCm, 15, 100) || !inRange(dec.ForearmCm, 10, 80) ||
 		!inRange(dec.BodyFatPct, 2, 70) || !inRange(dec.MuscleKg, 0, 200) {
-		return client.SendMessage(ctx, chatID, "Số đo có cái vô lý rồi, kiểm tra lại đơn vị (cm/kg/%). Đừng có xạo lồn.")
+		return client.SendMessage(ctx, chatID, "Số đo có cái vô lý rồi, kiểm tra lại đơn vị (cm/kg/%). Đừng có xạo lồn, nhóc ác.")
 	}
 
 	weight := 0.0
@@ -633,7 +633,7 @@ func (s *service) execAgentLogMetrics(ctx context.Context, client BotClient, cha
 		}
 	}
 	if weight < 20 || weight > 300 {
-		return client.SendMessage(ctx, chatID, "Cần cân nặng để ghi số đo (20-300kg). Nhắn kèm cân, ví dụ \"tao 70kg, bụng 85cm, cổ 37cm\".")
+		return client.SendMessage(ctx, chatID, "Cần cân nặng để ghi số đo (20-300kg). Nhắn kèm cân, ví dụ \"tao 70kg, bụng 85cm, cổ 37cm\", đừng có lười.")
 	}
 
 	src := body.SourceTelegram
@@ -690,6 +690,6 @@ func metricsReply(m *body.MeasurementResponse) string {
 			b.WriteString(" WHtR " + fmtNum(*d.WaistHeightRatio) + ".")
 		}
 	}
-	b.WriteString(" Theo dõi tiếp đi, đừng có bỏ giữa chừng.")
+	b.WriteString(" Theo dõi tiếp đi, đừng có bỏ giữa chừng. Mày cút.")
 	return b.String()
 }
