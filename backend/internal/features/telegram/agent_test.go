@@ -2,12 +2,14 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"chuongpl/calo-tracking/internal/features/nutrition"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // setupAgent dựng service có assistant Decide mock + body/meals fake,
@@ -35,7 +37,7 @@ func TestAgentOutOfScopeBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	if !strings.Contains(got, "đéo") && !strings.Contains(got, "/tools") {
+	if !strings.Contains(got, "đéo") && !strings.Contains(got, "/help") {
 		t.Fatalf("out of scope must be refused with persona, got %q", got)
 	}
 	if bd.logged != nil {
@@ -123,8 +125,8 @@ func TestAgentLogWater(t *testing.T) {
 	}
 }
 
-func TestAgentTodaySummary(t *testing.T) {
-	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolTodaySummary}
+func TestAgentDailyReport(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolDailyReport}
 	svc, bot, _, mn, tgID := setupAgent(dec, nil)
 	w := 70.5
 	mn.summary = &nutrition.SummaryResponse{
@@ -139,9 +141,9 @@ func TestAgentTodaySummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	for _, want := range []string{"1100/2000", "còn 900", "800/2000", "70.5"} {
+	for _, want := range []string{"Báo cáo ngày 2026-12-09", "1100/2000", "còn 900", "800/2000", "70.5"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("summary must contain %q, got %q", want, got)
+			t.Fatalf("daily report must contain %q, got %q", want, got)
 		}
 	}
 }
@@ -187,5 +189,194 @@ func TestAgentDecisionNormalize(t *testing.T) {
 	dec.normalize()
 	if dec.Scope != AgentScopeInScope || dec.Tool != AgentToolChat {
 		t.Fatalf("normalize fallback failed: %+v", dec)
+	}
+	for alias, want := range map[string]string{
+		"signup":         AgentToolSignUp,
+		"register":       AgentToolSignUp,
+		"account_help":   AgentToolSignUpHelp,
+		"dailyreport":    AgentToolDailyReport,
+		"today_summary":  AgentToolDailyReport,
+		"change-email":   AgentToolChangeEmail,
+		"changepassword": AgentToolChangePassword,
+	} {
+		d := &AgentDecision{Scope: AgentScopeInScope, Tool: alias}
+		d.normalize()
+		if d.Tool != want {
+			t.Fatalf("alias %q must normalize to %q, got %q", alias, want, d.Tool)
+		}
+	}
+}
+
+// --- account tools ---
+
+// setupAgentUnlinked dựng service có assistant mock nhưng chat chưa liên kết
+// tài khoản — dùng để kiểm tra tool tài khoản chạy được trước khi login.
+func setupAgentUnlinked(dec *AgentDecision) (*service, *fakeRepo, *fakeBot, *userStore) {
+	asst := &fakeAssistant{decide: dec, related: true}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "test")
+	svc.body = &fakeBodySvc{}
+	svc.meals = &fakeNutritionSvc{}
+	return svc, repo, bot, store
+}
+
+func TestAgentSignUpHelpUnlinked(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolSignUpHelp}
+	svc, _, bot, _ := setupAgentUnlinked(dec)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "làm sao tạo tài khoản?")); err != nil {
+		t.Fatal(err)
+	}
+	got := bot.last()
+	if got != agentAccountHelpReply {
+		t.Fatalf("sign_up_help must return the canned guidance, got %q", got)
+	}
+	if !strings.Contains(got, "dễ vcl") || !strings.Contains(got, "/start") {
+		t.Fatalf("guidance must keep the persona + /start hint, got %q", got)
+	}
+}
+
+func TestAgentSignUpStartsFlow(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolSignUp}
+	svc, repo, bot, _ := setupAgentUnlinked(dec)
+	ctx := context.Background()
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "tao muốn tạo tài khoản")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "tên") {
+		t.Fatalf("sign_up must open the flow and ask for name, got %q", got)
+	}
+	if _, err := repo.GetByTelegramID(ctx, 42); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("no account must exist before the flow completes")
+	}
+}
+
+func TestAgentSignUpWithCredentialsCreatesAccount(t *testing.T) {
+	dec := &AgentDecision{
+		Scope: AgentScopeInScope, Tool: AgentToolSignUp,
+		Name: "Nam", Email: "nam@example.com", Password: "secret123",
+	}
+	svc, repo, bot, store := setupAgentUnlinked(dec)
+	ctx := context.Background()
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "tạo acc giúp tao")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "thành công") {
+		t.Fatalf("sign_up with full credentials must register, got %q", got)
+	}
+	if _, err := repo.GetByTelegramID(ctx, 42); err != nil {
+		t.Fatalf("telegram must be linked to the new account: %v", err)
+	}
+	store.mu.Lock()
+	u := store.byEmail["nam@example.com"]
+	store.mu.Unlock()
+	if u == nil || u.Name != "Nam" || u.IsActive {
+		t.Fatalf("new user must exist and be inactive, got %+v", u)
+	}
+}
+
+func TestAgentLoginStartsFlow(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolLogin}
+	svc, _, bot, _ := setupAgentUnlinked(dec)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "tao muốn đăng nhập")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "username") {
+		t.Fatalf("login must open the flow and ask username, got %q", got)
+	}
+}
+
+func TestAgentLoginWithCredentials(t *testing.T) {
+	dec := &AgentDecision{
+		Scope: AgentScopeInScope, Tool: AgentToolLogin,
+		Email: "user@example.com", Password: "secret123",
+	}
+	svc, repo, bot, _ := setupAgentUnlinked(dec)
+	ctx := context.Background()
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "đăng nhập giúp tao")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "thành công") {
+		t.Fatalf("login with credentials must succeed, got %q", got)
+	}
+	if _, err := repo.GetByTelegramID(ctx, 42); err != nil {
+		t.Fatalf("telegram must be linked after login: %v", err)
+	}
+}
+
+func TestAgentActiveWithKey(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolActive, Key: "GOOD"}
+	svc, repo, bot, store := setupAgentUnlinked(dec)
+	ctx := context.Background()
+	uid := addInactiveUser(t, store, "inactive-agent@example.com")
+	if err := repo.Create(ctx, &TelegramAccount{UserID: uid, TelegramID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "kích hoạt key GOOD")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Kích hoạt thành công") {
+		t.Fatalf("active tool must activate the account, got %q", got)
+	}
+}
+
+func TestAgentChangeUsernameInline(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolChangeUsername, Name: "Bin"}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "đổi tên tao thành Bin")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Bin") {
+		t.Fatalf("change_username must rename inline, got %q", got)
+	}
+}
+
+func TestAgentLogoutTool(t *testing.T) {
+	asst := &fakeAssistant{decide: &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolLogout}, related: true}
+	svc, repo, _, bot, store := setupWithAssistant(asst, "test")
+	ctx := context.Background()
+	if err := repo.Create(ctx, &TelegramAccount{UserID: uidOf(store), TelegramID: 42}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "đăng xuất tao đi")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Đã đăng xuất") {
+		t.Fatalf("logout tool must log out, got %q", got)
+	}
+	if _, err := repo.GetByTelegramID(ctx, 42); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("logout must remove the telegram link")
+	}
+}
+
+func TestAgentHelpAndReadmeTools(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		want string
+	}{
+		{AgentToolHelp, "/daily-report"},
+		{AgentToolReadme, "Calo Tracking"},
+	} {
+		dec := &AgentDecision{Scope: AgentScopeInScope, Tool: tc.tool}
+		svc, _, bot, _ := setupAgentUnlinked(dec)
+		if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "hướng dẫn tao với")); err != nil {
+			t.Fatal(err)
+		}
+		got := bot.last()
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("%s must return %q, got %q", tc.tool, tc.want, got)
+		}
+		if strings.Contains(got, "/tools") {
+			t.Fatalf("%s must not mention removed /tools, got %q", tc.tool, got)
+		}
+	}
+}
+
+func TestAgentDataToolRequiresLogin(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolDailyReport}
+	svc, _, bot, _ := setupAgentUnlinked(dec)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "báo cáo hôm nay")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "đăng nhập") {
+		t.Fatalf("data tool must gate on login, got %q", got)
 	}
 }

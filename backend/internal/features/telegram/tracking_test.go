@@ -35,6 +35,8 @@ func (f *fakeBodySvc) Trend(_ context.Context, _ uuid.UUID, _ int) (*body.TrendR
 
 type fakeNutritionSvc struct {
 	foods      []*nutrition.FoodResponse
+	meals      []*nutrition.MealResponse
+	waters     []*nutrition.WaterResponse
 	logged     *nutrition.LogMealRequest
 	summary    *nutrition.SummaryResponse
 	summaryErr error
@@ -55,14 +57,14 @@ func (f *fakeNutritionSvc) LogMeal(_ context.Context, _ uuid.UUID, req nutrition
 	return &nutrition.MealResponse{Name: "Phở bò", Quantity: req.Quantity, Kcal: 450 * req.Quantity, MealType: req.MealType}, nil
 }
 func (f *fakeNutritionSvc) ListMeals(_ context.Context, _ uuid.UUID, _ time.Time) ([]*nutrition.MealResponse, error) {
-	return nil, nil
+	return f.meals, nil
 }
 func (f *fakeNutritionSvc) DeleteMeal(_ context.Context, _, _ uuid.UUID) error { return nil }
 func (f *fakeNutritionSvc) LogWater(_ context.Context, _ uuid.UUID, _ nutrition.LogWaterRequest) (*nutrition.WaterResponse, error) {
 	return nil, nil
 }
 func (f *fakeNutritionSvc) ListWater(_ context.Context, _ uuid.UUID, _ time.Time) ([]*nutrition.WaterResponse, error) {
-	return nil, nil
+	return f.waters, nil
 }
 func (f *fakeNutritionSvc) DeleteWater(_ context.Context, _, _ uuid.UUID) error { return nil }
 func (f *fakeNutritionSvc) Targets(_ context.Context, _ uuid.UUID, _ time.Time) (*nutrition.TargetsResponse, error) {
@@ -172,7 +174,7 @@ func TestAn_NoMatch(t *testing.T) {
 	}
 }
 
-func TestHomnay_ReportsSummary(t *testing.T) {
+func TestDailyReport_ReportsSummary(t *testing.T) {
 	svc, bot, _, mn, tgID := setupTracking()
 	w := 70.5
 	mn.summary = &nutrition.SummaryResponse{
@@ -185,14 +187,53 @@ func TestHomnay_ReportsSummary(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if err := svc.HandleUpdate(ctx, bot, update(100, tgID, "/homnay")); err != nil {
+	if err := svc.HandleUpdate(ctx, bot, update(100, tgID, "/daily-report")); err != nil {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	for _, want := range []string{"1100/2000", "còn 900", "800/2000", "70.5"} {
+	for _, want := range []string{"Báo cáo ngày 2026-12-09", "1100/2000", "còn 900", "800/2000", "70.5", "chưa ghi món nào"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("summary must contain %q, got %q", want, got)
+			t.Fatalf("daily report must contain %q, got %q", want, got)
 		}
+	}
+}
+
+func TestDailyReport_ListsMealsAndWater(t *testing.T) {
+	svc, bot, _, mn, tgID := setupTracking()
+	mn.summary = &nutrition.SummaryResponse{
+		Date:    "2026-12-14",
+		Targets: nutrition.TargetsResponse{KcalTarget: 2000, ProteinG: 100, CarbG: 250, FatG: 65, WaterMlTarget: 2000},
+		Kcal:    900, WaterMl: 500, RemainKcal: 1100,
+	}
+	mn.meals = []*nutrition.MealResponse{
+		{Name: "Phở bò", Quantity: 2, MealType: nutrition.MealLunch, EatenAt: "2026-12-14T04:00:00Z", Kcal: 900},
+	}
+	mn.waters = []*nutrition.WaterResponse{
+		{AmountMl: 500, LoggedAt: "2026-12-14T01:00:00Z"},
+	}
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "/daily-report")); err != nil {
+		t.Fatal(err)
+	}
+	got := bot.last()
+	for _, want := range []string{
+		"Bữa ăn (1):", "trưa — Phở bò x2 (~900 kcal)", "lúc 11:00",
+		"Nước đã uống (1):", "• 500 ml lúc 08:00",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("daily report must contain %q, got %q", want, got)
+		}
+	}
+}
+
+func TestDailyReport_OldHomnayNoLongerReports(t *testing.T) {
+	svc, bot, _, mn, tgID := setupTracking()
+	mn.summary = &nutrition.SummaryResponse{Date: "2026-12-14", Targets: nutrition.TargetsResponse{KcalTarget: 2000}}
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "/homnay")); err != nil {
+		t.Fatal(err)
+	}
+	got := bot.last()
+	if strings.Contains(got, "Báo cáo ngày") {
+		t.Fatalf("/homnay must no longer trigger the daily report, got %q", got)
 	}
 }
 

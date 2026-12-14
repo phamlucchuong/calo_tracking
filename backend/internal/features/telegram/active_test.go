@@ -142,7 +142,7 @@ func TestSignupThenGatedUntilActive(t *testing.T) {
 	if u == nil || u.IsActive {
 		t.Fatal("fresh signup must be inactive")
 	}
-	if err := svc.HandleUpdate(ctx, bot, update(100, 48, "/homnay")); err != nil {
+	if err := svc.HandleUpdate(ctx, bot, update(100, 48, "/daily-report")); err != nil {
 		t.Fatal(err)
 	}
 	if got := bot.last(); !strings.Contains(got, "/active") {

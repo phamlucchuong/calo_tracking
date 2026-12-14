@@ -612,11 +612,11 @@ func TestLoginCancelledByCommand(t *testing.T) {
 	ctx := context.Background()
 
 	_ = svc.HandleUpdate(ctx, bot, update(100, 42, "/login"))
-	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/tools")); err != nil {
+	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "/help")); err != nil {
 		t.Fatal(err)
 	}
 	if got := bot.last(); !strings.Contains(got, "/login") || !strings.Contains(got, "/logout") {
-		t.Fatalf("/tools must list commands, got %q", got)
+		t.Fatalf("/help must list commands, got %q", got)
 	}
 	// Trạng thái login đã hủy: text thường rơi vào pre-gate login.
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "user@example.com")); err != nil {
@@ -653,17 +653,21 @@ func TestLogout(t *testing.T) {
 	}
 }
 
-func TestToolsListsAllCommands(t *testing.T) {
+func TestHelpListsAllCommandsAndDropsTools(t *testing.T) {
 	svc, _, _, bot, _ := setup()
-	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/tools")); err != nil {
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, 42, "/help")); err != nil {
 		t.Fatal(err)
 	}
 	got := bot.last()
 	for _, cmd := range []string{"/start", "/link", "/login", "/sign-up", "/logout",
-		"/change-username", "/change-email", "/change-password", "/unlink", "/readme", "/tools", "/help"} {
+		"/change-username", "/change-email", "/change-password", "/unlink",
+		"/can", "/an", "/daily-report", "/readme", "/help"} {
 		if !strings.Contains(got, cmd) {
-			t.Fatalf("/tools missing %s, got %q", cmd, got)
+			t.Fatalf("/help missing %s, got %q", cmd, got)
 		}
+	}
+	if strings.Contains(got, "/tools") || strings.Contains(got, "/homnay") {
+		t.Fatalf("/help must not advertise removed commands, got %q", got)
 	}
 }
 
@@ -684,7 +688,7 @@ func TestQuestionLegacyWithoutAssistant(t *testing.T) {
 	if err := svc.HandleUpdate(ctx, bot, update(100, 42, "1 bát phở bao nhiêu calo?")); err != nil {
 		t.Fatal(err)
 	}
-	if got := bot.last(); !strings.Contains(got, "/tools") {
+	if got := bot.last(); !strings.Contains(got, "/help") {
 		t.Fatalf("linked free text without assistant must keep legacy reply, got %q", got)
 	}
 }
@@ -698,7 +702,7 @@ func TestQuestionBlockedWhenUnrelated(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	if !strings.Contains(got, "đéo") && !strings.Contains(got, "cút") && !strings.Contains(got, "/tools") {
+	if !strings.Contains(got, "đéo") && !strings.Contains(got, "cút") && !strings.Contains(got, "/help") {
 		t.Fatalf("unrelated question must be blocked with persona, got %q", got)
 	}
 	if asst.decided != 1 {
@@ -774,7 +778,7 @@ func TestReadmeShowsBusinessGuideOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bot.last()
-	for _, want := range []string{"Calo Tracking", "/login", "/sign-up", "/tools", "/logout"} {
+	for _, want := range []string{"Calo Tracking", "/login", "/sign-up", "/daily-report", "/help", "/logout"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("/readme missing %q, got %q", want, got)
 		}
@@ -799,12 +803,12 @@ func TestUnknownCommand(t *testing.T) {
 }
 
 func TestPreGateKnownCommands(t *testing.T) {
-	for _, tc := range []struct{ text string }{{"/can 70"}, {"/an phở bò"}, {"/homnay"}, {"/tools"}, {"/help"}, {"/login"}} {
+	for _, tc := range []struct{ text string }{{"/can 70"}, {"/an phở bò"}, {"/daily-report"}, {"/help"}, {"/login"}} {
 		if !isKnownCommand(tc.text) {
 			t.Fatalf("%q must be known command", tc.text)
 		}
 	}
-	for _, tc := range []string{"xin chào", "tao 70kg", "/nope", "/lạ"} {
+	for _, tc := range []string{"xin chào", "tao 70kg", "/nope", "/lạ", "/homnay", "/tools"} {
 		if isKnownCommand(tc) {
 			t.Fatalf("%q must fall back to agent", tc)
 		}

@@ -106,7 +106,7 @@ func TestRequireIdentityPrivateWithoutIdentity(t *testing.T) {
 
 func TestRequireIdentityPublicBypass(t *testing.T) {
 	idRepo, users, _ := middlewareSetup(t)
-	for _, text := range []string{"/tools", "/login", "/sign-up", "/start", "/link abc123", "/help", "/readme", "xin chào"} {
+	for _, text := range []string{"/login", "/sign-up", "/start", "/link abc123", "/help", "/readme", "xin chào"} {
 		c, rec := webhookCtx(updateJSON(100, 42, text), "s3cr3t")
 		var called bool
 		var ext, uid string
