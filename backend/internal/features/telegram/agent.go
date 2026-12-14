@@ -18,11 +18,12 @@ import (
 //  1. pre-gate: tin nhắn "/" + khớp lệnh trong bảng commands → nhánh command.
 //  2. flow nhiều-turn đang dở dang (login/signup/...) → nhánh flow.
 //  3. còn lại (kể cả "/lạ" không khớp lệnh nào) → fall back sang nhánh agent
-//     ở đây: hiểu yêu cầu, check scope, tự chọn tool, trả lời.
+//     ở đây: hiểu yêu cầu, check scope, tự chọn tool (kể cả tool tài khoản
+//     như sign_up/login/active/change-*) rồi thực thi như gõ command.
 //
 // Scope hệ thống chỉ chấp nhận: món ăn, bữa ăn, calo, cân nặng, dinh dưỡng,
-// nước, tập luyện liên quan calo, cách dùng app (login/signup/link/active/
-// lệnh). Ngoài phạm vi → từ chối bằng persona, không gọi tool.
+// nước, tập luyện liên quan calo, tài khoản và cách dùng app. Ngoài phạm vi
+// → từ chối bằng persona, không gọi tool.
 
 // --- Pre-gate ------------------------------------------------------------
 
@@ -64,11 +65,26 @@ const (
 
 // Tool hệ thống mà agent được phép tự chọn.
 const (
-	AgentToolChat         = "chat"
-	AgentToolLogWeight    = "log_weight"
-	AgentToolLogMeal      = "log_meal"
-	AgentToolLogWater     = "log_water"
-	AgentToolTodaySummary = "today_summary"
+	// Nhóm dữ liệu (cần đăng nhập + kích hoạt).
+	AgentToolChat        = "chat"
+	AgentToolLogWeight   = "log_weight"
+	AgentToolLogMeal     = "log_meal"
+	AgentToolLogWater    = "log_water"
+	AgentToolDailyReport = "daily_report"
+	// Nhóm tài khoản / trợ giúp (không cần kích hoạt).
+	AgentToolSignUp         = "sign_up"
+	AgentToolSignUpHelp     = "sign_up_help"
+	AgentToolLogin          = "login"
+	AgentToolLink           = "link"
+	AgentToolActive         = "active"
+	AgentToolLogout         = "logout"
+	AgentToolUnlink         = "unlink"
+	AgentToolChangeUsername = "change_username"
+	AgentToolChangeEmail    = "change_email"
+	AgentToolChangePassword = "change_password"
+	AgentToolStart          = "start"
+	AgentToolHelp           = "help"
+	AgentToolReadme         = "readme"
 )
 
 // AgentDecision là kết quả NLU của assistant: tin nhắn có thuộc phạm vi
@@ -80,34 +96,83 @@ type AgentDecision struct {
 	FoodQuery string   `json:"food_query,omitempty"`
 	Quantity  *float64 `json:"quantity,omitempty"`
 	WaterMl   *int     `json:"water_ml,omitempty"`
+	Name      string   `json:"name,omitempty"`
+	Email     string   `json:"email,omitempty"`
+	Password  string   `json:"password,omitempty"`
+	Key       string   `json:"key,omitempty"`
 	Reply     string   `json:"reply,omitempty"`
 }
 
-// normalize chuẩn hoá decision từ LLM: scope/tool viết thường, fallback về
-// chat khi thiếu, cắt khoảng trắng reply.
+// normalize chuẩn hoá decision từ LLM: scope/tool viết thường, map alias
+// tool về tên chuẩn, fallback chat khi thiếu, cắt khoảng trắng tham số.
 func (d *AgentDecision) normalize() {
 	d.Scope = strings.ToLower(strings.TrimSpace(d.Scope))
-	d.Tool = strings.ToLower(strings.TrimSpace(d.Tool))
+	d.Tool = canonicalAgentTool(strings.ToLower(strings.TrimSpace(d.Tool)))
 	d.FoodQuery = strings.TrimSpace(d.FoodQuery)
+	d.Name = strings.TrimSpace(d.Name)
+	d.Email = strings.TrimSpace(d.Email)
+	d.Key = strings.TrimSpace(d.Key)
 	d.Reply = strings.TrimSpace(d.Reply)
 	if d.Scope != AgentScopeOutOfScope {
 		d.Scope = AgentScopeInScope
 	}
-	switch d.Tool {
-	case AgentToolLogWeight, AgentToolLogMeal, AgentToolLogWater, AgentToolTodaySummary, AgentToolChat:
-	default:
+	if !agentToolKnown(d.Tool) {
 		d.Tool = AgentToolChat
 	}
 }
+
+// canonicalAgentTool map các biến thể tên tool LLM hay trả về về tên chuẩn.
+func canonicalAgentTool(tool string) string {
+	switch tool {
+	case AgentToolSignUp, "signup", "sign-up", "register":
+		return AgentToolSignUp
+	case AgentToolSignUpHelp, "signup_help", "sign-up-help", "account_help", "create_account_help":
+		return AgentToolSignUpHelp
+	case AgentToolLogWeight, "logweight", "log-weight", "weight":
+		return AgentToolLogWeight
+	case AgentToolLogMeal, "logmeal", "log-meal", "meal":
+		return AgentToolLogMeal
+	case AgentToolLogWater, "logwater", "log-water", "water":
+		return AgentToolLogWater
+	case AgentToolDailyReport, "dailyreport", "daily-report", "report", "today_summary", "homnay":
+		return AgentToolDailyReport
+	case AgentToolChangeUsername, "changeusername", "change-username":
+		return AgentToolChangeUsername
+	case AgentToolChangeEmail, "changeemail", "change-email":
+		return AgentToolChangeEmail
+	case AgentToolChangePassword, "changepassword", "change-password":
+		return AgentToolChangePassword
+	}
+	return tool
+}
+
+func agentToolKnown(tool string) bool {
+	switch tool {
+	case AgentToolChat, AgentToolLogWeight, AgentToolLogMeal, AgentToolLogWater,
+		AgentToolDailyReport, AgentToolSignUp, AgentToolSignUpHelp, AgentToolLogin,
+		AgentToolLink, AgentToolActive, AgentToolLogout, AgentToolUnlink,
+		AgentToolChangeUsername, AgentToolChangeEmail, AgentToolChangePassword,
+		AgentToolStart, AgentToolHelp, AgentToolReadme:
+		return true
+	}
+	return false
+}
+
+// agentToolNeedsActive: các tool đọc/ghi dữ liệu sức khoẻ bắt buộc user đã
+// đăng nhập và kích hoạt. Tool tài khoản/trợ giúp tự gate trong handler.
 
 // --- Persona -------------------------------------------------------------
 
 // Persona bạn thân: xưng hô mày-tao, chửi tục, cục súc, không lịch sự.
 // Mọi reply từ nhánh agent (chat/tool/out-of-scope) đều dùng giọng này,
 // kể cả câu từ chối ngoài phạm vi.
-const agentOutOfScopeReply = "Cái đéo gì vậy? Tao chỉ xử lý vụ ăn uống, calo, cân nặng, nước nôi với mấy cái lệnh của app này thôi. Mày hỏi linh tinh thì tao chịu, cút qua chỗ khác mà hỏi. Muốn biết tao làm được gì thì gõ /tools."
+const agentOutOfScopeReply = "Cái đéo gì vậy? Tao chỉ xử lý vụ ăn uống, calo, cân nặng, nước nôi với mấy cái lệnh của app này thôi. Mày hỏi linh tinh thì tao chịu, cút qua chỗ khác mà hỏi. Muốn biết tao làm được gì thì gõ /help."
 
-const agentLegacyNoAIReply = "Tao đéo hiểu mày nói gì. Gõ /tools mà xem tao làm được gì rồi nhắn lại cho tử tế."
+// agentAccountHelpReply là câu trả lời cố định cho câu hỏi "tạo tài khoản
+// thế nào", giữ đúng giọng điệu yêu cầu.
+const agentAccountHelpReply = "Muốn tạo acc thì vào chỗ đăng ký, nhập mail với pass rồi bấm cái là xong, dễ vcl mà cũng hỏi à? Hoặc gõ /start rồi làm theo hướng dẫn để tạo tài khoản, dễ vcl mà mày cũng hỏi à?"
+
+const agentLegacyNoAIReply = "Tao đéo hiểu mày nói gì. Gõ /help mà xem tao làm được gì rồi nhắn lại cho tử tế."
 const agentTooLongReply = "Nhắn dài dòng vãi lồn, rút gọn lại coi. Tao lười đọc lắm."
 
 func rudeWeightReply(weight float64, bmi *float64) string {
@@ -131,19 +196,29 @@ func rudeWaterReply(ml int) string {
 	return "Ghi rồi, mày nốc " + strconv.Itoa(ml) + "ml nước. Uống cho đủ vào, đừng để tao phải nhắc."
 }
 
+// agentCommand dựng câu lệnh để tái dùng handleCommand cho tool tài khoản,
+// nhờ vậy text chat và gõ command cho cùng một hành vi.
+func agentCommand(name, arg string) string {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return "/" + name
+	}
+	return "/" + name + " " + arg
+}
+
 // --- Agent branch --------------------------------------------------------
 
 // handleAgentMessage là nhánh fall back khi pre-gate không khớp command nào:
-//  1. gate đăng nhập + kích hoạt (giống lệnh tracking);
-//  2. gọi assistant.Decide để hiểu yêu cầu + chọn tool;
-//  3. ngoài phạm vi → trả lời từ chối, không gọi tool;
-//  4. trong phạm vi → tự thực thi tool rồi trả lời bằng persona.
-func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chatID, telegramID int64, text string) error {
-	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
-	if err != nil || !ok {
-		return err
-	}
+//  1. gọi assistant.Decide để hiểu yêu cầu + chọn tool;
+//  2. ngoài phạm vi → trả lời từ chối, không gọi tool;
+//  3. tool tài khoản/trợ giúp → thực thi ngay như gõ command;
+//  4. tool dữ liệu → gate đăng nhập + kích hoạt rồi mới ghi/báo cáo.
+func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chatID, telegramID int64, username, text string) error {
 	if s.assistant == nil {
+		// Không có AI: giữ behavior cũ — gate tài khoản rồi báo chưa hiểu.
+		if _, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID); err != nil || !ok {
+			return err
+		}
 		return client.SendMessage(ctx, chatID, agentLegacyNoAIReply)
 	}
 	if n := len([]rune(text)); n > maxQuestionRunes {
@@ -166,6 +241,41 @@ func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chat
 		return client.SendMessage(ctx, chatID, agentOutOfScopeReply)
 	}
 
+	// Nhóm tài khoản / trợ giúp: chạy được cả khi chưa đăng nhập.
+	switch dec.Tool {
+	case AgentToolSignUpHelp:
+		return client.SendMessage(ctx, chatID, agentAccountHelpReply)
+	case AgentToolStart:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, "/start")
+	case AgentToolHelp:
+		return client.SendMessage(ctx, chatID, helpText)
+	case AgentToolReadme:
+		return client.SendMessage(ctx, chatID, readmeText)
+	case AgentToolSignUp:
+		return s.execAgentSignUp(ctx, client, chatID, telegramID, username, dec)
+	case AgentToolLogin:
+		return s.execAgentLogin(ctx, client, chatID, telegramID, username, dec)
+	case AgentToolLink:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, agentCommand("link", dec.Key))
+	case AgentToolActive:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, agentCommand("active", dec.Key))
+	case AgentToolLogout:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, "/logout")
+	case AgentToolUnlink:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, "/unlink")
+	case AgentToolChangeUsername:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, agentCommand("change-username", dec.Name))
+	case AgentToolChangeEmail:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, agentCommand("change-email", dec.Email))
+	case AgentToolChangePassword:
+		return s.handleCommand(ctx, client, chatID, telegramID, username, "/change-password")
+	}
+
+	// Nhóm dữ liệu: bắt buộc đăng nhập + kích hoạt.
+	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
+	if err != nil || !ok {
+		return err
+	}
 	switch dec.Tool {
 	case AgentToolLogWeight:
 		return s.execAgentLogWeight(ctx, client, chatID, userID, dec)
@@ -173,14 +283,41 @@ func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chat
 		return s.execAgentLogMeal(ctx, client, chatID, userID, dec)
 	case AgentToolLogWater:
 		return s.execAgentLogWater(ctx, client, chatID, userID, dec)
-	case AgentToolTodaySummary:
-		return s.execAgentTodaySummary(ctx, client, chatID, userID)
+	case AgentToolDailyReport:
+		return s.execAgentDailyReport(ctx, client, chatID, userID)
 	default:
 		if dec.Reply != "" {
 			return client.SendMessage(ctx, chatID, dec.Reply)
 		}
 		return client.SendMessage(ctx, chatID, agentLegacyNoAIReply)
 	}
+}
+
+// execAgentSignUp chạy tool sign_up: đủ name+email+password thì tạo luôn,
+// thiếu thì mở flow /sign-up (hỏi lần lượt từng bước như gõ command).
+func (s *service) execAgentSignUp(ctx context.Context, client BotClient, chatID, telegramID int64, username string, dec *AgentDecision) error {
+	name := strings.TrimSpace(dec.Name)
+	email := strings.TrimSpace(dec.Email)
+	if name != "" && validEmail(email) && len(dec.Password) >= minPasswordLength {
+		if done, err := s.alreadyLinked(ctx, client, chatID, telegramID); err != nil || done {
+			return err
+		}
+		return s.finishSignup(ctx, client, chatID, telegramID, username, name, email, dec.Password)
+	}
+	return s.startSignup(ctx, client, chatID, telegramID)
+}
+
+// execAgentLogin chạy tool login: có email+password thì đăng nhập luôn,
+// thiếu thì mở flow /login hỏi từng bước.
+func (s *service) execAgentLogin(ctx context.Context, client BotClient, chatID, telegramID int64, username string, dec *AgentDecision) error {
+	email := strings.TrimSpace(dec.Email)
+	if email != "" && dec.Password != "" {
+		if done, err := s.alreadyLinked(ctx, client, chatID, telegramID); err != nil || done {
+			return err
+		}
+		return s.finishLogin(ctx, client, chatID, telegramID, username, email, dec.Password)
+	}
+	return s.startLogin(ctx, client, chatID, telegramID)
 }
 
 // execAgentLogWeight thực thi tool log_weight từ decision của agent.
@@ -261,26 +398,11 @@ func (s *service) execAgentLogWater(ctx context.Context, client BotClient, chatI
 	return client.SendMessage(ctx, chatID, rudeWaterReply(ml))
 }
 
-// execAgentTodaySummary thực thi tool today_summary: báo cáo hôm nay.
-func (s *service) execAgentTodaySummary(ctx context.Context, client BotClient, chatID int64, userID uuid.UUID) error {
-	if s.meals == nil {
-		return client.SendMessage(ctx, chatID, "Tính năng báo cáo đéo khả dụng lúc này, thử lại sau.")
-	}
-	sum, err := s.meals.Summary(ctx, userID, time.Now().UTC())
+// execAgentDailyReport thực thi tool daily_report: báo cáo đầy đủ trong ngày.
+func (s *service) execAgentDailyReport(ctx context.Context, client BotClient, chatID int64, userID uuid.UUID) error {
+	text, err := s.buildDailyReport(ctx, userID)
 	if err != nil {
 		return err
 	}
-	var b strings.Builder
-	b.WriteString("Hôm nay (" + sum.Date + "), mày đớp thế này:\n")
-	b.WriteString("Calo: " + fmtNum(sum.Kcal) + "/" + fmtNum(sum.Targets.KcalTarget) +
-		" kcal (còn " + fmtNum(sum.RemainKcal) + ")\n")
-	b.WriteString("Đạm " + fmtNum(sum.ProteinG) + "/" + fmtNum(sum.Targets.ProteinG) + "g" +
-		" • Bột " + fmtNum(sum.CarbG) + "/" + fmtNum(sum.Targets.CarbG) + "g" +
-		" • Béo " + fmtNum(sum.FatG) + "/" + fmtNum(sum.Targets.FatG) + "g\n")
-	b.WriteString("Nước: " + strconv.Itoa(sum.WaterMl) + "/" + strconv.Itoa(sum.Targets.WaterMlTarget) + " ml")
-	if sum.WeightKg != nil {
-		b.WriteString("\nCân mới nhất: " + fmtNum(*sum.WeightKg) + " kg")
-	}
-	b.WriteString("\nLiệu mà ăn cho tử tế vào, đừng để tao chửi thêm.")
-	return client.SendMessage(ctx, chatID, b.String())
+	return client.SendMessage(ctx, chatID, text+"\n\nNhìn cái bảng đó mà tự sửa đi, đừng để tao nhắc.")
 }
