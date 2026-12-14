@@ -90,6 +90,45 @@ Layered by concern under `internal/`:
 - The frontend is still the Vite starter template — real calo UI hasn't started.
 - Telegram is webhook-only (no polling). Local testing needs a public tunnel (e.g. `cloudflared tunnel --url http://localhost:8080`) + `TELEGRAM_WEBHOOK_URL=https://<host>/api/v1/telegram/webhook`.
 
+## Definition of Done — test gate (bắt buộc)
+
+Implement xong KHÔNG đồng nghĩa với xong việc. Một task chỉ được coi là
+hoàn thành khi gate kiểm chứng bên dưới chạy **full xanh**. Nếu đỏ, agent
+phải đọc log, sửa những chỗ bị hỏng, rồi chạy lại — lặp lại cho đến khi
+xanh toàn bộ. Không được kết luận "xong", không được commit/push code
+đang đỏ để "sửa sau".
+
+Gate backend (khớp CI `ci.yaml`: lint + `go test -race` + build):
+
+```bash
+cd backend && go build ./...                                    # compile check
+cd backend && go test ./... -race -count=1                      # full test, như CI (CI thêm -coverprofile)
+CGO_ENABLED=0 go build -o main ./cmd/server/main.go            # verify build như CI (chạy trong backend/)
+```
+
+Gate lint:
+
+```bash
+cd backend && golangci-lint run ./...                           # phải 0 issues
+```
+
+Lưu ý môi trường (đã gặp thực tế): Go local (1.27) mới hơn Go CI dùng
+(theo `backend/go.mod`, hiện 1.25.x) khiến `golangci-lint` báo lỗi
+`typecheck: export data version ... greater than maximum supported`
+dù code không sai. Đây là lỗi toolchain, không phải lỗi code — chạy lại
+lint với đúng toolchain của CI để có kết quả thật:
+
+```bash
+cd backend && GOTOOLCHAIN=go1.25.1 golangci-lint run ./...
+```
+
+(Thay `go1.25.1` bằng đúng version trong `backend/go.mod` nếu nó đổi.)
+
+Quy tắc áp dụng cho mọi thay đổi backend, kể cả refactor "nhỏ" (ví dụ:
+xóa/hàm wrapper chết sẽ bị linter `unused` bắt và làm đỏ CI).
+Xem thêm rule 3 trong "Commit grouping": build + chạy test liên quan
+sau mỗi commit — test gate ở đây là bản đầy đủ của rule đó.
+
 ## Commit grouping
 
 When asked to commit, split the work into multiple commits grouped by **concern / layer**, not by file or by hunk size. One commit = one coherent change that can stand on its own, be reverted independently, and reviewed without reading the whole stack.
