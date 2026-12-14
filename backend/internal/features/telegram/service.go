@@ -21,6 +21,7 @@ import (
 	"chuongpl/calo-tracking/internal/feature/user"
 	"chuongpl/calo-tracking/internal/features/body"
 	"chuongpl/calo-tracking/internal/features/nutrition"
+	"chuongpl/calo-tracking/internal/features/profile"
 	"chuongpl/calo-tracking/internal/platform/cache"
 	"chuongpl/calo-tracking/internal/platform/db"
 
@@ -90,13 +91,14 @@ type service struct {
 	activations activation.Service
 	body        body.Service
 	meals       nutrition.Service
+	profiles    profile.Service
 	env         string
 	assistant   Assistant // nil = tắt hỏi-đáp AI, text lạ giữ behavior cũ
 	identities  identity.Repository
 	log         *slog.Logger
 }
 
-func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, activations activation.Service, bodySvc body.Service, nutritionSvc nutrition.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
+func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSvc user.Service, activations activation.Service, bodySvc body.Service, nutritionSvc nutrition.Service, profileSvc profile.Service, env string, assistant Assistant, identities identity.Repository, log *slog.Logger) Service {
 	return &service{
 		repo:        repo,
 		cache:       cache,
@@ -105,6 +107,7 @@ func NewService(repo Repository, cache cache.Cache, authSvc auth.Service, userSv
 		activations: activations,
 		body:        bodySvc,
 		meals:       nutritionSvc,
+		profiles:    profileSvc,
 		env:         env,
 		assistant:   assistant,
 		identities:  identities,
@@ -450,14 +453,21 @@ Cách dùng bot:
 
 Lưu ý: hãy chat 1-1 với bot, không chia sẻ mật khẩu cho ai. Mỗi phiên nhập liệu chỉ hiệu lực vài phút, hết hạn thì gõ lại lệnh từ đầu.`
 
-// flowState là trạng thái nhiều-turn của các lệnh tương tác, lưu trong
-// Redis theo chat. Flow/step xác định handler tiếp theo trong handleFlowStep.
+// flowState là trạng thái nhiều-turn của các tool tương tác, lưu trong
+// Redis theo chat. Flow/Step xác định handler tiếp theo; Turn là bước hiện
+// tại (1-based), Fails là số lần nhập sai liên tiếp của bước đó.
 type flowState struct {
-	Flow     string `json:"flow"` // "login" | "signup" | "change-username" | "change-email" | "change-password"
-	Step     string `json:"step"`
-	Username string `json:"username,omitempty"` // login: email; change-password: email hiện tại
-	Name     string `json:"name,omitempty"`     // signup: tên
-	Email    string `json:"email,omitempty"`    // signup: email
+	Flow      string   `json:"flow"` // "login" | "signup" | "change-username" | "change-email" | "change-password" | "update-profile"
+	Step      string   `json:"step"`
+	Turn      int      `json:"turn,omitempty"`
+	Fails     int      `json:"fails,omitempty"`
+	Username  string   `json:"username,omitempty"`  // login: email; change-password: email hiện tại
+	Name      string   `json:"name,omitempty"`      // signup: tên
+	Email     string   `json:"email,omitempty"`     // signup: email
+	Sex       string   `json:"sex,omitempty"`       // update-profile
+	Birthdate string   `json:"birthdate,omitempty"` // update-profile
+	WeightKg  *float64 `json:"weight_kg,omitempty"` // update-profile
+	HeightCm  *float64 `json:"height_cm,omitempty"` // update-profile
 }
 
 func flowKey(chatID int64) string { return flowKeyPrefix + strconv.FormatInt(chatID, 10) }
@@ -490,19 +500,24 @@ func (s *service) clearFlowState(ctx context.Context, chatID int64) error {
 }
 
 // handleFlowStep điều phối input thường (không phải command) theo flow
-// đang dở dang của chat.
+// đang dở dang của chat. Ý định thoát (keyword) được chặn trước khi dispatch.
 func (s *service) handleFlowStep(ctx context.Context, client BotClient, chatID, telegramID int64, username, text string, st flowState) error {
+	if flowExitKeyword(text) {
+		return s.abortFlow(ctx, client, chatID)
+	}
 	switch st.Flow {
 	case "login":
 		return s.handleLoginStep(ctx, client, chatID, telegramID, username, text, st)
 	case "signup":
 		return s.handleSignupStep(ctx, client, chatID, telegramID, username, text, st)
 	case "change-username":
-		return s.finishChangeUsername(ctx, client, chatID, telegramID, text)
+		return s.finishChangeUsername(ctx, client, chatID, telegramID, text, st)
 	case "change-email":
-		return s.finishChangeEmail(ctx, client, chatID, telegramID, text)
+		return s.finishChangeEmail(ctx, client, chatID, telegramID, text, st)
 	case "change-password":
 		return s.handleChangePasswordStep(ctx, client, chatID, telegramID, text, st)
+	case "update-profile":
+		return s.handleProfileStep(ctx, client, chatID, telegramID, text, st)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
 		return client.SendMessage(ctx, chatID, "Phiên làm việc đã hết hạn, gõ /help để bắt đầu lại.")
@@ -515,27 +530,26 @@ func (s *service) startLogin(ctx context.Context, client BotClient, chatID, tele
 	if done, err := s.alreadyLinked(ctx, client, chatID, telegramID); err != nil || done {
 		return err
 	}
-	if err := s.setFlowState(ctx, chatID, flowState{Flow: "login", Step: "username"}); err != nil {
-		return err
-	}
-	return client.SendMessage(ctx, chatID, "Vui lòng nhập username (email đăng ký):")
+	st := flowState{Flow: "login", Step: "username", Turn: 1}
+	return s.advanceFlow(ctx, client, chatID, st, loginPrompt(st))
 }
 
-// handleLoginStep xử lý turn 2 (username) và turn 3 (password) của /login.
+// handleLoginStep xử lý turn 1 (username) và turn 2 (password) của /login.
+// Nhập sai/trống thì retry tối đa flowMaxAttempts; auth lỗi hệ thống thì abort.
 func (s *service) handleLoginStep(ctx context.Context, client BotClient, chatID, telegramID int64, username, text string, st flowState) error {
+	prompt := loginPrompt(st)
 	switch st.Step {
 	case "username":
 		name := strings.TrimSpace(text)
 		if name == "" {
-			return client.SendMessage(ctx, chatID, "Username không được để trống, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
-		if err := s.setFlowState(ctx, chatID, flowState{Flow: "login", Step: "password", Username: name}); err != nil {
-			return err
-		}
-		return client.SendMessage(ctx, chatID, "Vui lòng nhập password:")
+		st.Username = name
+		st.Step, st.Turn = "password", 2
+		return s.advanceFlow(ctx, client, chatID, st, loginPrompt(st))
 	case "password":
 		if strings.TrimSpace(text) == "" {
-			return client.SendMessage(ctx, chatID, "Password không được để trống, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
 		_ = s.clearFlowState(ctx, chatID)
 		return s.finishLogin(ctx, client, chatID, telegramID, username, st.Username, text)
@@ -704,36 +718,50 @@ func (s *service) startSignup(ctx context.Context, client BotClient, chatID, tel
 	if done, err := s.alreadyLinked(ctx, client, chatID, telegramID); err != nil || done {
 		return err
 	}
-	if err := s.setFlowState(ctx, chatID, flowState{Flow: "signup", Step: "name"}); err != nil {
-		return err
-	}
-	return client.SendMessage(ctx, chatID, "Tạo tài khoản mới — vui lòng nhập tên hiển thị:")
+	return s.startSignupAt(ctx, client, chatID, flowState{Flow: "signup"})
 }
 
-// handleSignupStep xử lý turn 2 (name) → turn 3 (email) → turn 4 (password).
+// startSignupAt mở flow signup tại field đầu tiên còn thiếu, giữ dữ liệu đã có.
+func (s *service) startSignupAt(ctx context.Context, client BotClient, chatID int64, st flowState) error {
+	st.Flow = "signup"
+	if st.Step == "" {
+		switch {
+		case st.Name == "":
+			st.Step, st.Turn = "name", 1
+		case !validEmail(st.Email):
+			st.Step, st.Turn = "email", 2
+		default:
+			st.Step, st.Turn = "password", 3
+		}
+	}
+	return s.advanceFlow(ctx, client, chatID, st, signupPrompt(st))
+}
+
+// handleSignupStep xử lý turn 1 (name) → turn 2 (email) → turn 3 (password).
+// Validate sai thì retry tối đa flowMaxAttempts; lỗi register là lỗi server
+// nên abort ngay (thông báo riêng cho email trùng).
 func (s *service) handleSignupStep(ctx context.Context, client BotClient, chatID, telegramID int64, username, text string, st flowState) error {
+	prompt := signupPrompt(st)
 	switch st.Step {
 	case "name":
 		name := strings.TrimSpace(text)
 		if name == "" {
-			return client.SendMessage(ctx, chatID, "Tên không được để trống, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
-		if err := s.setFlowState(ctx, chatID, flowState{Flow: "signup", Step: "email", Name: name}); err != nil {
-			return err
-		}
-		return client.SendMessage(ctx, chatID, "Vui lòng nhập email đăng ký:")
+		st.Name = name
+		st.Step, st.Turn = "email", 2
+		return s.advanceFlow(ctx, client, chatID, st, signupPrompt(st))
 	case "email":
 		email := strings.TrimSpace(text)
 		if !validEmail(email) {
-			return client.SendMessage(ctx, chatID, "Email chưa đúng định dạng, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
-		if err := s.setFlowState(ctx, chatID, flowState{Flow: "signup", Step: "password", Name: st.Name, Email: email}); err != nil {
-			return err
-		}
-		return client.SendMessage(ctx, chatID, "Vui lòng nhập password (ít nhất 8 ký tự):")
+		st.Email = email
+		st.Step, st.Turn = "password", 3
+		return s.advanceFlow(ctx, client, chatID, st, signupPrompt(st))
 	case "password":
 		if len(text) < minPasswordLength {
-			return client.SendMessage(ctx, chatID, "Password phải ít nhất 8 ký tự, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
 		_ = s.clearFlowState(ctx, chatID)
 		return s.finishSignup(ctx, client, chatID, telegramID, username, st.Name, st.Email, text)
@@ -767,26 +795,29 @@ func (s *service) finishSignup(ctx context.Context, client BotClient, chatID, te
 }
 
 // changeUsername (/change-username [tên mới]): có kèm tên thì đổi ngay,
-// không thì hỏi và chờ một turn.
+// không thì mở flow một turn (có retry/exit như các flow khác).
 func (s *service) changeUsername(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
 	if _, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID); err != nil || !ok {
 		return err
 	}
 	if name := strings.TrimSpace(strings.Join(args, " ")); name != "" {
-		return s.finishChangeUsername(ctx, client, chatID, telegramID, name)
+		return s.applyChangeUsername(ctx, client, chatID, telegramID, name)
 	}
-	if err := s.setFlowState(ctx, chatID, flowState{Flow: "change-username", Step: "value"}); err != nil {
-		return err
-	}
-	return client.SendMessage(ctx, chatID, "Vui lòng nhập tên hiển thị mới:")
+	st := flowState{Flow: "change-username", Step: "value", Turn: 1}
+	return s.advanceFlow(ctx, client, chatID, st, changeUsernamePrompt(st))
 }
 
-func (s *service) finishChangeUsername(ctx context.Context, client BotClient, chatID, telegramID int64, name string) error {
-	_ = s.clearFlowState(ctx, chatID)
+// finishChangeUsername là turn nhập tên của flow đổi tên.
+func (s *service) finishChangeUsername(ctx context.Context, client BotClient, chatID, telegramID int64, name string, st flowState) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return client.SendMessage(ctx, chatID, "Tên không được để trống. Gõ /change-username [tên mới] để thử lại.")
+		return s.invalidTurn(ctx, client, chatID, telegramID, st, changeUsernamePrompt(st), name)
 	}
+	_ = s.clearFlowState(ctx, chatID)
+	return s.applyChangeUsername(ctx, client, chatID, telegramID, name)
+}
+
+func (s *service) applyChangeUsername(ctx context.Context, client BotClient, chatID, telegramID int64, name string) error {
 	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
@@ -809,20 +840,23 @@ func (s *service) changeEmail(ctx context.Context, client BotClient, chatID, tel
 		return err
 	}
 	if email := strings.TrimSpace(strings.Join(args, " ")); email != "" {
-		return s.finishChangeEmail(ctx, client, chatID, telegramID, email)
+		return s.applyChangeEmail(ctx, client, chatID, telegramID, email)
 	}
-	if err := s.setFlowState(ctx, chatID, flowState{Flow: "change-email", Step: "value"}); err != nil {
-		return err
-	}
-	return client.SendMessage(ctx, chatID, "Vui lòng nhập email mới:")
+	st := flowState{Flow: "change-email", Step: "value", Turn: 1}
+	return s.advanceFlow(ctx, client, chatID, st, changeEmailPrompt(st))
 }
 
-func (s *service) finishChangeEmail(ctx context.Context, client BotClient, chatID, telegramID int64, email string) error {
-	_ = s.clearFlowState(ctx, chatID)
+// finishChangeEmail là turn nhập email của flow đổi email.
+func (s *service) finishChangeEmail(ctx context.Context, client BotClient, chatID, telegramID int64, email string, st flowState) error {
 	email = strings.TrimSpace(email)
 	if !validEmail(email) {
-		return client.SendMessage(ctx, chatID, "Email chưa đúng định dạng. Gõ /change-email [email mới] để thử lại.")
+		return s.invalidTurn(ctx, client, chatID, telegramID, st, changeEmailPrompt(st), email)
 	}
+	_ = s.clearFlowState(ctx, chatID)
+	return s.applyChangeEmail(ctx, client, chatID, telegramID, email)
+}
+
+func (s *service) applyChangeEmail(ctx context.Context, client BotClient, chatID, telegramID int64, email string) error {
 	userID, ok, err := s.requireActiveLinked(ctx, client, chatID, telegramID)
 	if err != nil || !ok {
 		return err
@@ -855,31 +889,32 @@ func (s *service) startChangePassword(ctx context.Context, client BotClient, cha
 		}
 		return err
 	}
-	if err := s.setFlowState(ctx, chatID, flowState{Flow: "change-password", Step: "current", Username: me.Email}); err != nil {
-		return err
-	}
-	return client.SendMessage(ctx, chatID, "Vui lòng nhập mật khẩu hiện tại:")
+	st := flowState{Flow: "change-password", Step: "current", Turn: 1, Username: me.Email}
+	return s.advanceFlow(ctx, client, chatID, st, changePasswordPrompt(st))
 }
 
-// handleChangePasswordStep xử lý turn 2 (mật khẩu hiện tại) và turn 3
-// (mật khẩu mới) của /change-password.
+// handleChangePasswordStep xử lý turn 1 (mật khẩu hiện tại) và turn 2
+// (mật khẩu mới). Sai mật khẩu hiện tại là lỗi validate nên được retry.
 func (s *service) handleChangePasswordStep(ctx context.Context, client BotClient, chatID, telegramID int64, text string, st flowState) error {
+	prompt := changePasswordPrompt(st)
 	switch st.Step {
 	case "current":
 		if strings.TrimSpace(text) == "" {
-			return client.SendMessage(ctx, chatID, "Mật khẩu không được để trống, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
 		if _, err := s.auth.Login(ctx, auth.LoginRequest{Email: st.Username, Password: text}); err != nil {
+			if isInvalidCredentials(err) {
+				return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
+			}
 			_ = s.clearFlowState(ctx, chatID)
-			return client.SendMessage(ctx, chatID, "Mật khẩu hiện tại chưa đúng. Gõ /change-password để thử lại.")
+			s.log.Error("telegram change password verify failed", slog.String("error", err.Error()))
+			return client.SendMessage(ctx, chatID, "Không kiểm tra được mật khẩu hiện tại: lỗi hệ thống, thử lại sau.")
 		}
-		if err := s.setFlowState(ctx, chatID, flowState{Flow: "change-password", Step: "new", Username: st.Username}); err != nil {
-			return err
-		}
-		return client.SendMessage(ctx, chatID, "Vui lòng nhập mật khẩu mới (ít nhất 8 ký tự):")
+		st.Step, st.Turn = "new", 2
+		return s.advanceFlow(ctx, client, chatID, st, changePasswordPrompt(st))
 	case "new":
 		if len(text) < minPasswordLength {
-			return client.SendMessage(ctx, chatID, "Mật khẩu mới phải ít nhất 8 ký tự, vui lòng nhập lại:")
+			return s.invalidTurn(ctx, client, chatID, telegramID, st, prompt, text)
 		}
 		_ = s.clearFlowState(ctx, chatID)
 		return s.finishChangePassword(ctx, client, chatID, telegramID, text)
