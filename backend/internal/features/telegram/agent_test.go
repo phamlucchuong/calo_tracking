@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"chuongpl/calo-tracking/internal/features/body"
 	"chuongpl/calo-tracking/internal/features/nutrition"
 	"chuongpl/calo-tracking/internal/features/profile"
 
@@ -199,6 +200,8 @@ func TestAgentDecisionNormalize(t *testing.T) {
 		"today_summary":  AgentToolDailyReport,
 		"change-email":   AgentToolChangeEmail,
 		"changepassword": AgentToolChangePassword,
+		"set_goal":       AgentToolUpdateGoal,
+		"body_metrics":   AgentToolLogMetrics,
 	} {
 		d := &AgentDecision{Scope: AgentScopeInScope, Tool: alias}
 		d.normalize()
@@ -483,5 +486,134 @@ func TestAgentUpdateProfileRetryAndExit(t *testing.T) {
 	}
 	if asst.exitAsked == 0 {
 		t.Fatal("assistant must be asked about exit intent")
+	}
+}
+
+// --- goal & body metrics tools ---
+
+func TestAgentUpdateGoalConfig(t *testing.T) {
+	date := "2027-03-01"
+	dec := &AgentDecision{
+		Scope: AgentScopeInScope, Tool: AgentToolUpdateGoal,
+		GoalType: "lose_weight", GoalMode: "training",
+		TargetWeightKg: f64(70), GoalTargetDate: date,
+		TrainingDaysPerWeek: fi(4), WeeklyRateKg: f64(0.5),
+	}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	fp := svc.profiles.(*fakeProfileSvc)
+	days := 76
+	fp.resp = &profile.ProfileResponse{
+		GoalType: profile.GoalLoseWeight, GoalMode: profile.GoalModeTraining,
+		TargetWeightKg: f64(70), GoalTargetDate: &date, TrainingDaysPerWeek: 4,
+		RemainingKg: f64(10), DaysToTarget: &days, RequiredWeeklyRateKg: f64(0.92),
+	}
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "mục tiêu tao là giảm cân, target 70kg trước 2027-03-01, tập 4 buổi/tuần")); err != nil {
+		t.Fatal(err)
+	}
+	req := fp.upserted
+	if req == nil || req.GoalType == nil || *req.GoalType != profile.GoalLoseWeight {
+		t.Fatalf("goal type must be persisted, got %+v", req)
+	}
+	if req.GoalMode == nil || *req.GoalMode != profile.GoalModeTraining {
+		t.Fatalf("goal mode must be persisted, got %+v", req)
+	}
+	if req.TargetWeightKg == nil || *req.TargetWeightKg != 70 ||
+		req.GoalTargetDate == nil || *req.GoalTargetDate != date ||
+		req.TrainingDaysPerWeek == nil || *req.TrainingDaysPerWeek != 4 {
+		t.Fatalf("goal detail must be persisted, got %+v", req)
+	}
+	got := bot.last()
+	if !strings.Contains(got, "giảm cân") || !strings.Contains(got, "kèm tập") || !strings.Contains(got, "70kg") {
+		t.Fatalf("goal reply must summarise the config, got %q", got)
+	}
+}
+
+func TestAgentUpdateGoalInvalidType(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolUpdateGoal, GoalType: "gì đó"}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "đặt mục tiêu cho tao")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "giảm cân") || !strings.Contains(got, "bulking") {
+		t.Fatalf("unknown goal must list options, got %q", got)
+	}
+}
+
+func TestAgentUpdateGoalInvalidDate(t *testing.T) {
+	dec := &AgentDecision{
+		Scope: AgentScopeInScope, Tool: AgentToolUpdateGoal,
+		GoalType: "cut", GoalTargetDate: "2020-01-01",
+	}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	svc.profiles.(*fakeProfileSvc).upsertErr = profile.ErrInvalidTargetDate
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "siết trước 2020-01-01")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "YYYY-MM-DD") {
+		t.Fatalf("invalid target date must be reported, got %q", got)
+	}
+}
+
+func TestAgentLogBodyMetrics(t *testing.T) {
+	dec := &AgentDecision{
+		Scope: AgentScopeInScope, Tool: AgentToolLogMetrics,
+		WeightKg: f64(70), WaistCm: f64(85), NeckCm: f64(37), ThighCm: f64(55), BicepCm: f64(35),
+	}
+	svc, bot, bd, _, tgID := setupAgent(dec, nil)
+	bd.resp = &body.MeasurementResponse{
+		WeightKg: 70, WaistCm: f64(85), NeckCm: f64(37), ThighCm: f64(55), BicepCm: f64(35),
+		Derived: &body.DerivedMetrics{
+			BodyFatPct: f64(17.7), LeanMassKg: f64(57.6), WaistHeightRatio: f64(0.49),
+		},
+	}
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "tao 70kg, bụng 85cm, cổ 37cm, đùi 55cm")); err != nil {
+		t.Fatal(err)
+	}
+	if bd.logged == nil || bd.logged.WaistCm == nil || *bd.logged.WaistCm != 85 ||
+		bd.logged.NeckCm == nil || *bd.logged.NeckCm != 37 {
+		t.Fatalf("metrics must be logged, got %+v", bd.logged)
+	}
+	got := bot.last()
+	for _, want := range []string{"bụng 85cm", "cổ 37cm", "Ước tính ~17.7% mỡ", "khối nạc ~57.6kg"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("metrics reply must contain %q, got %q", want, got)
+		}
+	}
+}
+
+func TestAgentLogBodyMetricsUsesLatestWeight(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolLogMetrics, WaistCm: f64(85)}
+	svc, bot, bd, _, tgID := setupAgent(dec, nil)
+	bd.latest = &body.MeasurementResponse{WeightKg: 72}
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "bụng tao 85cm")); err != nil {
+		t.Fatal(err)
+	}
+	if bd.logged == nil || bd.logged.WeightKg != 72 {
+		t.Fatalf("missing weight must fall back to latest measurement, got %+v", bd.logged)
+	}
+	if got := bot.last(); !strings.Contains(got, "cân 72kg") {
+		t.Fatalf("reply must use the fallback weight, got %q", got)
+	}
+}
+
+func TestAgentLogBodyMetricsNeedsWeight(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolLogMetrics, WaistCm: f64(85)}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "bụng tao 85cm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "Cần cân nặng") {
+		t.Fatalf("metrics without any weight must ask for it, got %q", got)
+	}
+}
+
+func TestAgentLogBodyMetricsNeedsMetric(t *testing.T) {
+	dec := &AgentDecision{Scope: AgentScopeInScope, Tool: AgentToolLogMetrics, WeightKg: f64(70)}
+	svc, bot, _, _, tgID := setupAgent(dec, nil)
+	if err := svc.HandleUpdate(context.Background(), bot, update(100, tgID, "tao 70kg")); err != nil {
+		t.Fatal(err)
+	}
+	if got := bot.last(); !strings.Contains(got, "chưa đưa số đo") {
+		t.Fatalf("metrics tool without metrics must ask for measurements, got %q", got)
 	}
 }

@@ -17,16 +17,37 @@ import (
 type fakeBodySvc struct {
 	logged *body.LogMeasurementRequest
 	bmi    *float64
+	latest *body.MeasurementResponse
+	resp   *body.MeasurementResponse
 }
 
 func (f *fakeBodySvc) Log(_ context.Context, _ uuid.UUID, req body.LogMeasurementRequest) (*body.MeasurementResponse, error) {
 	f.logged = &req
-	return &body.MeasurementResponse{WeightKg: req.WeightKg, BMI: f.bmi}, nil
+	if f.resp != nil {
+		return f.resp, nil
+	}
+	return &body.MeasurementResponse{
+		WeightKg:   req.WeightKg,
+		BMI:        f.bmi,
+		NeckCm:     req.NeckCm,
+		WaistCm:    req.WaistCm,
+		ChestCm:    req.ChestCm,
+		HipCm:      req.HipCm,
+		ThighCm:    req.ThighCm,
+		BicepCm:    req.BicepCm,
+		CalfCm:     req.CalfCm,
+		ForearmCm:  req.ForearmCm,
+		BodyFatPct: req.BodyFatPct,
+		MuscleKg:   req.MuscleKg,
+	}, nil
 }
 func (f *fakeBodySvc) List(_ context.Context, _ uuid.UUID, _, _ *time.Time, _ int) ([]*body.MeasurementResponse, error) {
 	return nil, nil
 }
 func (f *fakeBodySvc) Latest(_ context.Context, _ uuid.UUID) (*body.MeasurementResponse, error) {
+	if f.latest != nil {
+		return f.latest, nil
+	}
 	return nil, body.ErrMeasurementNotFound
 }
 func (f *fakeBodySvc) Trend(_ context.Context, _ uuid.UUID, _ int) (*body.TrendResponse, error) {
