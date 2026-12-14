@@ -221,11 +221,6 @@ func (s *service) reportError(ctx context.Context, client BotClient, chatID int6
 	return nil
 }
 
-// handleQuestion giữ lại cho tương thích ngược: delegate sang nhánh agent.
-func (s *service) handleQuestion(ctx context.Context, client BotClient, chatID, telegramID int64, text string) error {
-	return s.handleAgentMessage(ctx, client, chatID, telegramID, text)
-}
-
 func telegramIDOf(msg *Message) int64 {
 	if msg.From != nil {
 		return msg.From.ID
