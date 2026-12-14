@@ -213,9 +213,9 @@ func (s *service) runAndReport(ctx context.Context, client BotClient, chatID int
 
 func (s *service) reportError(ctx context.Context, client BotClient, chatID int64, err error) error {
 	s.log.Error("telegram update failed", slog.String("error", err.Error()))
-	msg := "Đã có lỗi xảy ra, vui lòng thử lại sau."
+	msg := "Đéo hiểu sao lỗi rồi, thử lại sau."
 	if s.isDevEnv() {
-		msg = "Đã có lỗi xảy ra (dev): " + err.Error()
+		msg = "Lỗi rồi (dev): " + err.Error()
 	}
 	if sendErr := client.SendMessage(ctx, chatID, msg); sendErr != nil {
 		return sendErr
@@ -253,20 +253,20 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 		if len(args) > 0 {
 			return s.linkWithCode(ctx, client, chatID, telegramID, username, args[0])
 		}
-		return client.SendMessage(ctx, chatID, "Chào bạn! Tôi là trợ lý Calo Tracking.\nĐể liên kết tài khoản, lấy mã trong app (mục Telegram) rồi gửi:\n/link <mã>\n\nGõ /help để xem mọi lệnh.")
+		return client.SendMessage(ctx, chatID, "Chào mày! Tao là trợ lý Calo Tracking.\nMuốn liên kết tài khoản thì lấy mã trong app (mục Telegram) rồi gửi:\n/link <mã>\n\nGõ /help xem tao làm được gì.")
 	case "link":
 		if len(args) == 0 {
-			return client.SendMessage(ctx, chatID, "Dùng: /link <mã>. Lấy mã liên kết trong app (mục Telegram, hiệu lực 10 phút).")
+			return client.SendMessage(ctx, chatID, "Dùng: /link <mã>. Lấy mã liên kết trong app (mục Telegram, hiệu lực 10 phút). Đừng có hỏi tao mã ở đâu.")
 		}
 		return s.linkWithCode(ctx, client, chatID, telegramID, username, args[0])
 	case "unlink":
 		if err := s.unlinkTelegramID(ctx, telegramID); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return client.SendMessage(ctx, chatID, "Tài khoản Telegram này chưa liên kết với ai.")
+				return client.SendMessage(ctx, chatID, "Telegram này chưa liên kết với ai. Đéo có gì để hủy.")
 			}
 			return err
 		}
-		return client.SendMessage(ctx, chatID, "Đã hủy liên kết. Gõ /link <mã> để liên kết lại.")
+		return client.SendMessage(ctx, chatID, "Đã hủy liên kết. Muốn liên kết lại thì /link <mã>.")
 	case "login":
 		return s.startLogin(ctx, client, chatID, telegramID)
 	case "sign-up":
@@ -292,19 +292,19 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 	case "help":
 		return client.SendMessage(ctx, chatID, helpText)
 	default:
-		return client.SendMessage(ctx, chatID, "Lệnh chưa hỗ trợ. Gõ /help để xem danh sách lệnh.")
+		return client.SendMessage(ctx, chatID, "Lệnh này tao đéo hỗ trợ. Gõ /help xem tao làm được gì.")
 	}
 }
 
 func (s *service) linkWithCode(ctx context.Context, client BotClient, chatID, telegramID int64, username, code string) error {
 	if telegramID == 0 {
-		return client.SendMessage(ctx, chatID, "Không xác định được tài khoản Telegram của bạn, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đéo xác định được Telegram của mày, thử lại sau.")
 	}
 	code = strings.TrimSpace(code)
 	rawUserID, err := s.cache.Get(ctx, linkKey(code))
 	if err != nil {
 		if errors.Is(err, cache.ErrCacheMiss) {
-			return client.SendMessage(ctx, chatID, "Mã không đúng hoặc đã hết hạn (10 phút). Lấy mã mới trong app rồi thử lại.")
+			return client.SendMessage(ctx, chatID, "Mã đéo đúng hoặc hết hạn (10 phút). Lấy mã mới trong app rồi /link lại.")
 		}
 		return err
 	}
@@ -316,16 +316,16 @@ func (s *service) linkWithCode(ctx context.Context, client BotClient, chatID, te
 
 	if err := s.upsertLink(ctx, userID, telegramID, username); err != nil {
 		if errors.Is(err, errLinkRace) {
-			return client.SendMessage(ctx, chatID, "Tài khoản này vừa được liên kết ở nơi khác, thử lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản này vừa bị liên kết ở nơi khác, thử lại đi.")
 		}
 		return err
 	}
 
 	if u, err := s.users.GetByID(ctx, userID); err == nil && !u.IsActive {
-		return client.SendMessage(ctx, chatID, "Liên kết thành công! Tài khoản chưa được kích hoạt — nhập key bằng lệnh /active <key> để mở khóa.")
+		return client.SendMessage(ctx, chatID, "Liên kết thành công! Tài khoản chưa active — nhập /active <key> để mở khóa, không thì tao đéo cho dùng.")
 	}
 
-	return client.SendMessage(ctx, chatID, "Liên kết thành công! Gõ /help để xem các lệnh khả dụng.")
+	return client.SendMessage(ctx, chatID, "Liên kết thành công! Gõ /help xem tao làm được gì.")
 }
 
 // errLinkRace: upsert chạm unique violation vì tài khoản vừa được liên kết
@@ -419,7 +419,7 @@ func (s *service) upsertTelegramLink(ctx context.Context, userID uuid.UUID, tele
 	return nil
 }
 
-const helpText = `Lệnh hỗ trợ:
+const helpText = `Lệnh tao hỗ trợ (gõ đúng vào):
 /start — bắt đầu, hướng dẫn liên kết tài khoản
 /link <mã> — liên kết tài khoản (lấy mã trong app)
 /login — đăng nhập bằng username + password
@@ -434,24 +434,26 @@ const helpText = `Lệnh hỗ trợ:
 /an <tên món> [số lượng] — ghi món ăn
 /daily-report — báo cáo đầy đủ calo/nước/bữa ăn/cân trong ngày
 /readme — giới thiệu app và hướng dẫn sử dụng
-/help — xem trợ giúp`
+/help — xem trợ giúp
+
+Đấy, muốn gì thì gõ lệnh hoặc nhắn tự nhiên, tao hiểu.`
 
 // readmeText chỉ mô tả nghiệp vụ cho người dùng, không nhắc gì về cách
 // bot xử lý bên trong.
-const readmeText = `Calo Tracking — trợ lý theo dõi calo qua Telegram.
+const readmeText = `Calo Tracking — tao là bạn thân chuyên theo dõi calo của mày.
 
-App giúp bạn ghi nhận món ăn theo bữa, tổng hợp calo nạp vào mỗi ngày và theo dõi cân nặng, từ đó điều chỉnh ăn uống hợp lý hơn.
+Tao giúp ghi món ăn theo bữa, tổng calo mỗi ngày, theo dõi cân nặng với số đo cơ thể, rồi chỉnh ăn uống cho khỏi mập.
 
-Cách dùng bot:
-1. Bắt đầu với /start. Liên kết tài khoản bằng 1 trong 3 cách: /login (đã có tài khoản), /sign-up (tạo mới), /link <mã> (lấy mã trong app).
-2. Kích hoạt tài khoản bằng key được cấp: /active <key>. Tài khoản chưa active không dùng được các tính năng ghi nhận/hỏi-đáp.
-3. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng — bot trả lời sau khi bạn đã đăng nhập và kích hoạt.
-4. Ghi nhanh mỗi ngày: /can <kg> để log cân, /an <tên món> [số lượng] để log bữa ăn, /daily-report để xem báo cáo đầy đủ calo/nước/bữa ăn/cân trong ngày.
-5. Đổi thông tin khi cần: /change-username, /change-email, /change-password.
-6. Xong việc: /logout để đăng xuất.
-7. Xem lại lệnh bất cứ lúc nào: /help. Trợ giúp nhanh: /help.
+Cách dùng:
+1. Bắt đầu với /start. Liên kết tài khoản bằng /login (đã có tài khoản), /sign-up (tạo mới), hoặc /link <mã> (lấy mã trong app).
+2. Kích hoạt bằng /active <key>. Chưa active thì tao đéo cho dùng tính năng gì.
+3. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng, sau khi đăng nhập + active.
+4. Ghi nhanh: /can <kg> log cân, /an <tên món> [số lượng] log bữa, /daily-report xem báo cáo đầy đủ trong ngày.
+5. Đổi thông tin: /change-username, /change-email, /change-password.
+6. Muốn té: /logout.
+7. Xem lệnh: /help.
 
-Lưu ý: hãy chat 1-1 với bot, không chia sẻ mật khẩu cho ai. Mỗi phiên nhập liệu chỉ hiệu lực vài phút, hết hạn thì gõ lại lệnh từ đầu.`
+Lưu ý: chat 1-1 với tao, đừng chia sẻ mật khẩu cho ai. Phiên nhập liệu vài phút là hết, hết thì gõ lại lệnh từ đầu.`
 
 // flowState là trạng thái nhiều-turn của các tool tương tác, lưu trong
 // Redis theo chat. Flow/Step xác định handler tiếp theo; Turn là bước hiện
@@ -520,7 +522,7 @@ func (s *service) handleFlowStep(ctx context.Context, client BotClient, chatID, 
 		return s.handleProfileStep(ctx, client, chatID, telegramID, text, st)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Phiên làm việc đã hết hạn, gõ /help để bắt đầu lại.")
+		return client.SendMessage(ctx, chatID, "Phiên làm việc hết hạn rồi. Gõ /help rồi làm lại từ đầu.")
 	}
 }
 
@@ -555,7 +557,7 @@ func (s *service) handleLoginStep(ctx context.Context, client BotClient, chatID,
 		return s.finishLogin(ctx, client, chatID, telegramID, username, st.Username, text)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Phiên đăng nhập đã hết hạn, gõ /login để bắt đầu lại.")
+		return client.SendMessage(ctx, chatID, "Phiên đăng nhập hết hạn rồi. Gõ /login làm lại từ đầu.")
 	}
 }
 
@@ -563,38 +565,38 @@ func (s *service) handleLoginStep(ctx context.Context, client BotClient, chatID,
 // telegramID vào user, trả kết quả thành công / thất bại kèm lỗi.
 func (s *service) finishLogin(ctx context.Context, client BotClient, chatID, telegramID int64, username, loginName, password string) error {
 	if telegramID == 0 {
-		return client.SendMessage(ctx, chatID, "Không xác định được tài khoản Telegram của bạn, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đéo xác định được Telegram của mày, thử lại sau.")
 	}
 	resp, err := s.auth.Login(ctx, auth.LoginRequest{Email: loginName, Password: password})
 	if err != nil {
 		if isInvalidCredentials(err) {
-			return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: sai username hoặc password.")
+			return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: sai username hoặc password. Nhập lại đi, đừng có mò.")
 		}
 		s.log.Error("telegram login failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
 	// Access token vừa được auth service mint trong cùng tiến trình nên
 	// chỉ cần đọc sub (userID), không cần verify chữ ký ở đây.
 	var claims auth.CustomClaims
 	if _, _, err := new(jwt.Parser).ParseUnverified(resp.AccessToken, &claims); err != nil {
 		s.log.Error("telegram login bad token", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
 	userID, err := uuid.Parse(claims.Subject)
 	if err != nil {
 		s.log.Error("telegram login bad user id", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đăng nhập thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
 	if err := s.upsertLink(ctx, userID, telegramID, username); err != nil {
 		if errors.Is(err, errLinkRace) {
-			return client.SendMessage(ctx, chatID, "Tài khoản này vừa được liên kết ở nơi khác, thử lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản này vừa bị liên kết ở nơi khác, thử lại đi.")
 		}
 		return err
 	}
 	if u, err := s.users.GetByID(ctx, userID); err == nil && !u.IsActive {
-		return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản chưa được kích hoạt — nhập key bằng lệnh /active <key> để mở khóa.")
+		return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản chưa active — nhập /active <key> để mở khóa, không thì tao đéo cho dùng.")
 	}
-	return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản Telegram này đã được liên kết. Gõ /help để xem các lệnh.")
+	return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Telegram này đã gắn tài khoản. Gõ /help xem tao làm được gì.")
 }
 
 func isInvalidCredentials(err error) bool {
@@ -609,11 +611,11 @@ func (s *service) logout(ctx context.Context, client BotClient, chatID, telegram
 	_ = s.clearFlowState(ctx, chatID)
 	if err := s.unlinkTelegramID(ctx, telegramID); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return client.SendMessage(ctx, chatID, "Bạn chưa đăng nhập tài khoản nào. Gõ /login để bắt đầu.")
+			return client.SendMessage(ctx, chatID, "Mày chưa đăng nhập tài khoản nào. Gõ /login để bắt đầu.")
 		}
 		return err
 	}
-	return client.SendMessage(ctx, chatID, "Đã đăng xuất. Gõ /login để đăng nhập lại.")
+	return client.SendMessage(ctx, chatID, "Đã đăng xuất. Gõ /login nếu muốn quay lại.")
 }
 
 // requireLinked trả về userID của tài khoản đang gắn với telegramID.
@@ -622,7 +624,7 @@ func (s *service) requireLinked(ctx context.Context, client BotClient, chatID, t
 	acct, err := s.repo.GetByTelegramID(ctx, telegramID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = client.SendMessage(ctx, chatID, "Bạn chưa đăng nhập tài khoản nào. Gõ /login hoặc /sign-up để bắt đầu.")
+			_ = client.SendMessage(ctx, chatID, "Mày chưa đăng nhập tài khoản nào. Gõ /login hoặc /sign-up để bắt đầu.")
 			return uuid.Nil, false, nil
 		}
 		return uuid.Nil, false, err
@@ -643,13 +645,13 @@ func (s *service) requireActiveLinked(ctx context.Context, client BotClient, cha
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			_ = client.SendMessage(ctx, chatID, "Tài khoản của mày bay màu rồi. Gõ /logout rồi /login lại.")
 			return uuid.Nil, false, nil
 		}
 		return uuid.Nil, false, err
 	}
 	if !u.IsActive {
-		_ = client.SendMessage(ctx, chatID, "Tài khoản của bạn chưa được kích hoạt. Vui lòng nhập key bằng lệnh /active <key> trước khi sử dụng.")
+		_ = client.SendMessage(ctx, chatID, "Tài khoản của mày chưa kích hoạt. Nhập key bằng /active <key> đi, chưa active thì tao đéo làm gì được.")
 		return uuid.Nil, false, nil
 	}
 	return userID, true, nil
@@ -659,37 +661,37 @@ func (s *service) requireActiveLinked(ctx context.Context, client BotClient, cha
 // được cấp. Key chỉ dùng được một lần, kể cả user đó đã bị xóa.
 func (s *service) activateWithKey(ctx context.Context, client BotClient, chatID, telegramID int64, args []string) error {
 	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-		return client.SendMessage(ctx, chatID, "Dùng: /active <key>. Nhập key kích hoạt được cấp để mở khóa tài khoản.")
+		return client.SendMessage(ctx, chatID, "Dùng: /active <key>. Nhập key kích hoạt được cấp đi, đừng có hỏi vớ vẩn.")
 	}
 	if s.activations == nil {
-		return client.SendMessage(ctx, chatID, "Tính năng kích hoạt chưa khả dụng, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Tính năng kích hoạt đéo khả dụng, thử lại sau.")
 	}
 	acct, err := s.repo.GetByTelegramID(ctx, telegramID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return client.SendMessage(ctx, chatID, "Bạn chưa đăng nhập tài khoản nào. Gõ /login hoặc /sign-up để bắt đầu.")
+			return client.SendMessage(ctx, chatID, "Mày chưa đăng nhập tài khoản nào. Gõ /login hoặc /sign-up để bắt đầu.")
 		}
 		return err
 	}
 	u, err := s.users.GetByID(ctx, acct.UserID)
 	if err == nil && u.IsActive {
-		return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /help để xem các lệnh.")
+		return client.SendMessage(ctx, chatID, "Tài khoản mày active rồi. Gõ /help xem tao làm được gì.")
 	}
 	if err := s.activations.Activate(ctx, acct.UserID, args[0]); err != nil {
 		switch {
 		case errors.Is(err, activation.ErrInvalidKey):
-			return client.SendMessage(ctx, chatID, "Key không đúng, kiểm tra lại và thử lại với /active <key>.")
+			return client.SendMessage(ctx, chatID, "Key đéo đúng, kiểm tra lại rồi /active <key>.")
 		case errors.Is(err, activation.ErrKeyAlreadyUsed):
-			return client.SendMessage(ctx, chatID, "Key này đã được sử dụng, mỗi key chỉ dùng được một lần.")
+			return client.SendMessage(ctx, chatID, "Key này xài rồi, mỗi key một lần thôi.")
 		case errors.Is(err, activation.ErrAlreadyActive):
-			return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /help để xem các lệnh.")
+			return client.SendMessage(ctx, chatID, "Tài khoản mày active rồi. Gõ /help xem tao làm được gì.")
 		case errors.Is(err, user.ErrUserNotFound):
-			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản của mày bay màu rồi. Gõ /logout rồi /login lại.")
 		default:
 			return err
 		}
 	}
-	return client.SendMessage(ctx, chatID, "Kích hoạt thành công! Gõ /help để xem các lệnh khả dụng.")
+	return client.SendMessage(ctx, chatID, "Kích hoạt thành công! Gõ /help xem tao làm được gì.")
 }
 
 // alreadyLinked dùng cho các lệnh tạo tài khoản (/login, /sign-up): nếu
@@ -709,7 +711,7 @@ func (s *service) alreadyLinked(ctx context.Context, client BotClient, chatID, t
 	if name == "" {
 		name = "hiện tại"
 	}
-	_ = client.SendMessage(ctx, chatID, "Bạn đã đăng nhập ("+name+"). Muốn đổi tài khoản, /logout trước.")
+	_ = client.SendMessage(ctx, chatID, "Mày đã đăng nhập rồi ("+name+"). Muốn đổi tài khoản thì /logout trước, đừng có tham.")
 	return true, nil
 }
 
@@ -767,7 +769,7 @@ func (s *service) handleSignupStep(ctx context.Context, client BotClient, chatID
 		return s.finishSignup(ctx, client, chatID, telegramID, username, st.Name, st.Email, text)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Phiên đăng ký đã hết hạn, gõ /sign-up để bắt đầu lại.")
+		return client.SendMessage(ctx, chatID, "Phiên đăng ký hết hạn rồi. Gõ /sign-up làm lại từ đầu.")
 	}
 }
 
@@ -775,23 +777,23 @@ func (s *service) handleSignupStep(ctx context.Context, client BotClient, chatID
 // telegramID vào user mới.
 func (s *service) finishSignup(ctx context.Context, client BotClient, chatID, telegramID int64, username, name, email, password string) error {
 	if telegramID == 0 {
-		return client.SendMessage(ctx, chatID, "Không xác định được tài khoản Telegram của bạn, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đéo xác định được Telegram của mày, thử lại sau.")
 	}
 	resp, err := s.auth.Register(ctx, auth.RegisterRequest{Name: name, Email: email, Password: password})
 	if err != nil {
 		if errors.Is(err, user.ErrUserAlreadyExists) {
-			return client.SendMessage(ctx, chatID, "Đăng ký thất bại: email đã được dùng. Gõ /login nếu đó là tài khoản của bạn.")
+			return client.SendMessage(ctx, chatID, "Đăng ký thất bại: email đã được dùng. Gõ /login nếu là tài khoản của mày.")
 		}
 		s.log.Error("telegram signup failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đăng ký thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đăng ký thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
 	if err := s.upsertLink(ctx, resp.ID, telegramID, username); err != nil {
 		if errors.Is(err, errLinkRace) {
-			return client.SendMessage(ctx, chatID, "Tài khoản này vừa được liên kết ở nơi khác, thử lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản này vừa bị liên kết ở nơi khác, thử lại đi.")
 		}
 		return err
 	}
-	return client.SendMessage(ctx, chatID, "Đăng ký thành công! Nhập key bằng lệnh /active <key> để kích hoạt tài khoản rồi mới dùng các tính năng.")
+	return client.SendMessage(ctx, chatID, "Đăng ký thành công! Nhập /active <key> để kích hoạt rồi mới dùng được, chưa active thì tao đéo cho gì hết.")
 }
 
 // changeUsername (/change-username [tên mới]): có kèm tên thì đổi ngay,
@@ -825,12 +827,12 @@ func (s *service) applyChangeUsername(ctx context.Context, client BotClient, cha
 	updated, err := s.users.Update(ctx, userID, user.UpdateUserRequest{Name: name})
 	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
-			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản của mày bay màu rồi. Gõ /logout rồi /login lại.")
 		}
 		s.log.Error("telegram change username failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đổi tên thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đổi tên thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
-	return client.SendMessage(ctx, chatID, "Đã đổi tên thành "+updated.Name+".")
+	return client.SendMessage(ctx, chatID, "Đã đổi tên thành "+updated.Name+". Đừng có đổi linh tinh nữa.")
 }
 
 // changeEmail (/change-email [email mới]): tương tự change-username, có
@@ -864,15 +866,15 @@ func (s *service) applyChangeEmail(ctx context.Context, client BotClient, chatID
 	updated, err := s.users.Update(ctx, userID, user.UpdateUserRequest{Email: email})
 	if err != nil {
 		if errors.Is(err, user.ErrUserAlreadyExists) {
-			return client.SendMessage(ctx, chatID, "Đổi email thất bại: email đã được dùng.")
+			return client.SendMessage(ctx, chatID, "Đổi email thất bại: email đã được dùng. Kiếm cái khác đi.")
 		}
 		if errors.Is(err, user.ErrUserNotFound) {
-			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản của mày bay màu rồi. Gõ /logout rồi /login lại.")
 		}
 		s.log.Error("telegram change email failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đổi email thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đổi email thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
-	return client.SendMessage(ctx, chatID, "Đã đổi email thành "+updated.Email+". Dùng email mới cho lần /login sau.")
+	return client.SendMessage(ctx, chatID, "Đã đổi email thành "+updated.Email+". Lần sau /login nhớ dùng email mới.")
 }
 
 // startChangePassword (turn 1 của /change-password): yêu cầu đã liên kết,
@@ -885,7 +887,7 @@ func (s *service) startChangePassword(ctx context.Context, client BotClient, cha
 	me, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
-			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản của mày bay màu rồi. Gõ /logout rồi /login lại.")
 		}
 		return err
 	}
@@ -908,7 +910,7 @@ func (s *service) handleChangePasswordStep(ctx context.Context, client BotClient
 			}
 			_ = s.clearFlowState(ctx, chatID)
 			s.log.Error("telegram change password verify failed", slog.String("error", err.Error()))
-			return client.SendMessage(ctx, chatID, "Không kiểm tra được mật khẩu hiện tại: lỗi hệ thống, thử lại sau.")
+			return client.SendMessage(ctx, chatID, "Đéo kiểm tra được mật khẩu hiện tại: lỗi hệ thống, thử lại sau.")
 		}
 		st.Step, st.Turn = "new", 2
 		return s.advanceFlow(ctx, client, chatID, st, changePasswordPrompt(st))
@@ -920,7 +922,7 @@ func (s *service) handleChangePasswordStep(ctx context.Context, client BotClient
 		return s.finishChangePassword(ctx, client, chatID, telegramID, text)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Phiên đổi mật khẩu đã hết hạn, gõ /change-password để bắt đầu lại.")
+		return client.SendMessage(ctx, chatID, "Phiên đổi mật khẩu hết hạn rồi. Gõ /change-password làm lại từ đầu.")
 	}
 }
 
@@ -931,12 +933,12 @@ func (s *service) finishChangePassword(ctx context.Context, client BotClient, ch
 	}
 	if _, err := s.users.Update(ctx, userID, user.UpdateUserRequest{Password: newPassword}); err != nil {
 		if errors.Is(err, user.ErrUserNotFound) {
-			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
+			return client.SendMessage(ctx, chatID, "Tài khoản của mày bay màu rồi. Gõ /logout rồi /login lại.")
 		}
 		s.log.Error("telegram change password failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Đổi mật khẩu thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Đổi mật khẩu thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
-	return client.SendMessage(ctx, chatID, "Đã đổi mật khẩu thành công! Dùng mật khẩu mới cho lần /login sau.")
+	return client.SendMessage(ctx, chatID, "Đã đổi mật khẩu thành công! Lần sau /login dùng mật khẩu mới, đừng có quên.")
 }
 
 func validEmail(email string) bool {

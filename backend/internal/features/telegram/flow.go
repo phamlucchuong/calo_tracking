@@ -33,40 +33,44 @@ const flowMaxAttempts = 3
 func signupPrompt(st flowState) string {
 	switch st.Step {
 	case "name":
-		return "Bước 1/3: Tạo tài khoản mới — nhập tên hiển thị:"
+		return "Bước 1/3: Tạo tài khoản mới — nhập tên hiển thị, đừng có để trống:"
 	case "email":
-		return "Bước 2/3: Nhập email đăng ký:"
+		return "Bước 2/3: Nhập email đăng ký, bịa là tao chửi:"
 	default:
-		return "Bước 3/3: Nhập password (ít nhất 8 ký tự):"
+		return "Bước 3/3: Nhập password (ít nhất 8 ký tự), đừng có dùng 12345678:"
 	}
 }
 
 func loginPrompt(st flowState) string {
 	if st.Step == "username" {
-		return "Bước 1/2: Nhập username (email đăng ký):"
+		return "Bước 1/2: Nhập username (email đăng ký) đi, đừng có bịa:"
 	}
-	return "Bước 2/2: Nhập password:"
+	return "Bước 2/2: Nhập password. Tao đéo nhìn trộm đâu, gõ đi:"
 }
 
-func changeUsernamePrompt(flowState) string { return "Bước 1/1: Nhập tên hiển thị mới:" }
-func changeEmailPrompt(flowState) string    { return "Bước 1/1: Nhập email mới:" }
+func changeUsernamePrompt(flowState) string {
+	return "Bước 1/1: Nhập tên hiển thị mới, nghĩ kỹ rồi gõ:"
+}
+func changeEmailPrompt(flowState) string {
+	return "Bước 1/1: Nhập email mới, đừng có bịa:"
+}
 func changePasswordPrompt(st flowState) string {
 	if st.Step == "current" {
-		return "Bước 1/2: Nhập mật khẩu hiện tại:"
+		return "Bước 1/2: Nhập mật khẩu hiện tại, tao kiểm tra đấy:"
 	}
-	return "Bước 2/2: Nhập mật khẩu mới (ít nhất 8 ký tự):"
+	return "Bước 2/2: Nhập mật khẩu mới (ít nhất 8 ký tự), đừng có lười:"
 }
 
 func profilePrompt(st flowState) string {
 	switch st.Step {
 	case "sex":
-		return "Bước 1/4: Nhập giới tính (nam/nữ/khác):"
+		return "Bước 1/4: Nhập giới tính (nam/nữ/khác), đừng có ú ớ:"
 	case "birthdate":
-		return "Bước 2/4: Nhập ngày sinh (YYYY-MM-DD):"
+		return "Bước 2/4: Nhập ngày sinh (YYYY-MM-DD), bịa là sai đấy:"
 	case "weight":
-		return "Bước 3/4: Nhập cân nặng (kg, 20-300):"
+		return "Bước 3/4: Nhập cân nặng (kg, 20-300), đừng có xạo:"
 	default:
-		return "Bước 4/4: Nhập chiều cao (cm, 100-250):"
+		return "Bước 4/4: Nhập chiều cao (cm, 100-250), đừng có khai khống:"
 	}
 }
 
@@ -92,13 +96,13 @@ func (s *service) failFlow(ctx context.Context, client BotClient, chatID int64, 
 	if err := s.setFlowState(ctx, chatID, st); err != nil {
 		return err
 	}
-	return client.SendMessage(ctx, chatID, "Sai rồi ("+strconv.Itoa(st.Fails)+"/"+strconv.Itoa(flowMaxAttempts)+"). "+prompt)
+	return client.SendMessage(ctx, chatID, "Sai rồi ("+strconv.Itoa(st.Fails)+"/"+strconv.Itoa(flowMaxAttempts)+"). Nhập lại tử tế: "+prompt)
 }
 
 // abortFlow dẹp phiên khi user muốn thoát.
 func (s *service) abortFlow(ctx context.Context, client BotClient, chatID int64) error {
 	_ = s.clearFlowState(ctx, chatID)
-	return client.SendMessage(ctx, chatID, "Ừ thôi, tao dẹp. Khi nào muốn làm lại thì gõ /help.")
+	return client.SendMessage(ctx, chatID, "Ừ thôi, tao dẹp. Khi nào muốn làm lại thì gõ /help rồi nhắn tử tế.")
 }
 
 // invalidTurn xử lý một lượt nhập sai validate: nếu agent đọc ra ý định
@@ -215,7 +219,7 @@ func parseFloatRange(text string, min, max float64) (float64, bool) {
 func (s *service) handleProfileStep(ctx context.Context, client BotClient, chatID, telegramID int64, text string, st flowState) error {
 	if s.profiles == nil {
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Tính năng hồ sơ chưa khả dụng, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Tính năng hồ sơ đéo khả dụng, thử lại sau.")
 	}
 	prompt := profilePrompt(st)
 	switch st.Step {
@@ -253,7 +257,7 @@ func (s *service) handleProfileStep(ctx context.Context, client BotClient, chatI
 		return s.applyProfile(ctx, client, chatID, telegramID, st)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Phiên cập nhật hồ sơ đã hết hạn, gõ /help để bắt đầu lại.")
+		return client.SendMessage(ctx, chatID, "Phiên cập nhật hồ sơ hết hạn rồi. Gõ /help rồi làm lại từ đầu.")
 	}
 }
 
@@ -272,10 +276,10 @@ func (s *service) applyProfile(ctx context.Context, client BotClient, chatID, te
 	p, err := s.profiles.Upsert(ctx, userID, req)
 	if err != nil {
 		if errors.Is(err, profile.ErrInvalidBirthdate) {
-			return client.SendMessage(ctx, chatID, "Ngày sinh không hợp lệ, gõ /help rồi làm lại từ đầu.")
+			return client.SendMessage(ctx, chatID, "Ngày sinh đéo hợp lệ, gõ /help rồi làm lại từ đầu.")
 		}
 		s.log.Error("telegram profile upsert failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Cập nhật hồ sơ thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Cập nhật hồ sơ thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
 	return client.SendMessage(ctx, chatID, profileReply(p, st))
 }
@@ -295,6 +299,7 @@ func profileReply(p *profile.ProfileResponse, st flowState) string {
 			fmtNum(p.Targets.ProteinG) + "g, bột " + fmtNum(p.Targets.CarbG) + "g, béo " +
 			fmtNum(p.Targets.FatG) + "g).")
 	}
+	b.WriteString(" Đấy, thế mới ngoan.")
 	return b.String()
 }
 

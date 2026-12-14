@@ -561,7 +561,7 @@ func (s *service) execAgentUpdateGoal(ctx context.Context, client BotClient, cha
 			return client.SendMessage(ctx, chatID, "Ngày hoàn thành phải từ hôm nay trở đi, định dạng YYYY-MM-DD. Nhắn lại tử tế.")
 		}
 		s.log.Error("telegram update goal failed", slog.String("error", err.Error()))
-		return client.SendMessage(ctx, chatID, "Cập nhật mục tiêu thất bại: lỗi hệ thống, thử lại sau.")
+		return client.SendMessage(ctx, chatID, "Cập nhật mục tiêu thất bại: lỗi hệ thống, thử lại sau. Đéo phải tại mày.")
 	}
 	return client.SendMessage(ctx, chatID, goalReply(p))
 }
