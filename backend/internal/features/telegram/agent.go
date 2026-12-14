@@ -82,6 +82,7 @@ const (
 	AgentToolChangeUsername = "change_username"
 	AgentToolChangeEmail    = "change_email"
 	AgentToolChangePassword = "change_password"
+	AgentToolUpdateProfile  = "update_profile"
 	AgentToolStart          = "start"
 	AgentToolHelp           = "help"
 	AgentToolReadme         = "readme"
@@ -100,6 +101,9 @@ type AgentDecision struct {
 	Email     string   `json:"email,omitempty"`
 	Password  string   `json:"password,omitempty"`
 	Key       string   `json:"key,omitempty"`
+	Sex       string   `json:"sex,omitempty"`
+	Birthdate string   `json:"birthdate,omitempty"`
+	HeightCm  *float64 `json:"height_cm,omitempty"`
 	Reply     string   `json:"reply,omitempty"`
 }
 
@@ -112,6 +116,8 @@ func (d *AgentDecision) normalize() {
 	d.Name = strings.TrimSpace(d.Name)
 	d.Email = strings.TrimSpace(d.Email)
 	d.Key = strings.TrimSpace(d.Key)
+	d.Sex = strings.TrimSpace(d.Sex)
+	d.Birthdate = strings.TrimSpace(d.Birthdate)
 	d.Reply = strings.TrimSpace(d.Reply)
 	if d.Scope != AgentScopeOutOfScope {
 		d.Scope = AgentScopeInScope
@@ -142,6 +148,8 @@ func canonicalAgentTool(tool string) string {
 		return AgentToolChangeEmail
 	case AgentToolChangePassword, "changepassword", "change-password":
 		return AgentToolChangePassword
+	case AgentToolUpdateProfile, "updateprofile", "update-profile", "profile", "create_profile", "cap_nhat_profile":
+		return AgentToolUpdateProfile
 	}
 	return tool
 }
@@ -152,7 +160,7 @@ func agentToolKnown(tool string) bool {
 		AgentToolDailyReport, AgentToolSignUp, AgentToolSignUpHelp, AgentToolLogin,
 		AgentToolLink, AgentToolActive, AgentToolLogout, AgentToolUnlink,
 		AgentToolChangeUsername, AgentToolChangeEmail, AgentToolChangePassword,
-		AgentToolStart, AgentToolHelp, AgentToolReadme:
+		AgentToolUpdateProfile, AgentToolStart, AgentToolHelp, AgentToolReadme:
 		return true
 	}
 	return false
@@ -285,6 +293,8 @@ func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chat
 		return s.execAgentLogWater(ctx, client, chatID, userID, dec)
 	case AgentToolDailyReport:
 		return s.execAgentDailyReport(ctx, client, chatID, userID)
+	case AgentToolUpdateProfile:
+		return s.execAgentUpdateProfile(ctx, client, chatID, telegramID, dec)
 	default:
 		if dec.Reply != "" {
 			return client.SendMessage(ctx, chatID, dec.Reply)
@@ -294,17 +304,21 @@ func (s *service) handleAgentMessage(ctx context.Context, client BotClient, chat
 }
 
 // execAgentSignUp chạy tool sign_up: đủ name+email+password thì tạo luôn,
-// thiếu thì mở flow /sign-up (hỏi lần lượt từng bước như gõ command).
+// thiếu thì mở flow /sign-up tại field đầu tiên còn thiếu (giữ dữ liệu đã có).
 func (s *service) execAgentSignUp(ctx context.Context, client BotClient, chatID, telegramID int64, username string, dec *AgentDecision) error {
 	name := strings.TrimSpace(dec.Name)
 	email := strings.TrimSpace(dec.Email)
+	if done, err := s.alreadyLinked(ctx, client, chatID, telegramID); err != nil || done {
+		return err
+	}
 	if name != "" && validEmail(email) && len(dec.Password) >= minPasswordLength {
-		if done, err := s.alreadyLinked(ctx, client, chatID, telegramID); err != nil || done {
-			return err
-		}
 		return s.finishSignup(ctx, client, chatID, telegramID, username, name, email, dec.Password)
 	}
-	return s.startSignup(ctx, client, chatID, telegramID)
+	st := flowState{Flow: "signup", Name: name}
+	if validEmail(email) {
+		st.Email = email
+	}
+	return s.startSignupAt(ctx, client, chatID, st)
 }
 
 // execAgentLogin chạy tool login: có email+password thì đăng nhập luôn,
@@ -405,4 +419,31 @@ func (s *service) execAgentDailyReport(ctx context.Context, client BotClient, ch
 		return err
 	}
 	return client.SendMessage(ctx, chatID, text+"\n\nNhìn cái bảng đó mà tự sửa đi, đừng để tao nhắc.")
+}
+
+// execAgentUpdateProfile thực thi tool update_profile: field nào agent đã
+// bắt được thì dùng, còn thiếu thì mở flow 4 turn (giới tính → ngày sinh →
+// cân → cao) với retry/exit như các flow khác.
+func (s *service) execAgentUpdateProfile(ctx context.Context, client BotClient, chatID, telegramID int64, dec *AgentDecision) error {
+	if s.profiles == nil {
+		return client.SendMessage(ctx, chatID, "Tính năng hồ sơ đéo khả dụng lúc này, thử lại sau.")
+	}
+	st := flowState{Flow: "update-profile"}
+	if sex, ok := parseSex(dec.Sex); ok {
+		st.Sex = sex
+	}
+	if bd, err := parseBirthdate(dec.Birthdate); err == nil {
+		st.Birthdate = bd
+	}
+	if dec.WeightKg != nil && *dec.WeightKg >= 20 && *dec.WeightKg <= 300 {
+		st.WeightKg = dec.WeightKg
+	}
+	if dec.HeightCm != nil && *dec.HeightCm >= 100 && *dec.HeightCm <= 250 {
+		st.HeightCm = dec.HeightCm
+	}
+	if st.Sex != "" && st.Birthdate != "" && st.WeightKg != nil && st.HeightCm != nil {
+		return s.applyProfile(ctx, client, chatID, telegramID, st)
+	}
+	st = profileNextStep(st)
+	return s.advanceFlow(ctx, client, chatID, st, profilePrompt(st))
 }

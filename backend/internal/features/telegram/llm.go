@@ -23,6 +23,9 @@ type Assistant interface {
 	Answer(ctx context.Context, sessionID, text string) (string, error)
 	// Decide đọc hiểu tin nhắn, check scope hệ thống và chọn tool.
 	Decide(ctx context.Context, sessionID, text string) (*AgentDecision, error)
+	// WantsToExit đọc tin nhắn trong lúc đang chạy flow nhiều turn và cho
+	// biết user có muốn thoát/hủy flow không.
+	WantsToExit(ctx context.Context, sessionID, flow, prompt, text string) (bool, error)
 }
 
 const (
@@ -35,6 +38,7 @@ const (
 	// (đã tái hiện thực tế: 3/6 call Decide bị null).
 	answerMaxTokens     = 1000
 	decideMaxTokens     = 2000
+	exitMaxTokens       = 500
 	classifyInstruction = `You are a relevance guard for the Calo Tracking app (food, calories, meals, weight, diet, nutrition, exercise for calorie tracking, and using the app itself: login, signup, linking, commands).
 The user question follows. Reply with exactly one word: YES if it is related to the app or nutrition, NO otherwise.`
 	// answerInstruction giữ giọng bạn thân cho mọi câu chat trong scope:
@@ -51,7 +55,7 @@ Xưng hô mày-tao, chửi tục, cục súc, đéo lịch sự, ngắn gọn.
 
 Nhiệm vụ: đọc tin nhắn user, quyết định scope và tool.
 
-Scope in_scope CHỈ khi thuộc hệ thống xử lý: món ăn, calo, bữa ăn, cân nặng, dinh dưỡng, nước uống, tập luyện liên quan calo, tài khoản (đăng ký, đăng nhập, liên kết, kích hoạt, đăng xuất, đổi thông tin), cách dùng app và lệnh bot.
+Scope in_scope CHỈ khi thuộc hệ thống xử lý: món ăn, calo, bữa ăn, cân nặng, dinh dưỡng, nước uống, tập luyện liên quan calo, tài khoản (đăng ký, đăng nhập, liên kết, kích hoạt, đăng xuất, đổi thông tin, hồ sơ), cách dùng app và lệnh bot.
 Còn lại (thời tiết, chính trị, code, toán, chuyện tình cảm, hỏi linh tinh...) → out_of_scope.
 
 Tool được chọn khi in_scope.
@@ -70,10 +74,11 @@ Nhóm tài khoản / trợ giúp:
 - link: có mã liên kết → key. active: có key kích hoạt → key.
 - logout: đăng xuất. unlink: hủy liên kết.
 - change_username (name), change_email (email), change_password.
+- update_profile: tạo/cập nhật hồ sơ (giới tính, ngày sinh, cân, chiều cao). Kèm sex (male/female/other), birthdate (YYYY-MM-DD), weight_kg, height_cm nếu user đã nói; thiếu thì để trống, Go sẽ hỏi từng bước.
 - start / help / readme: xin hướng dẫn chung, giới thiệu app, xem lệnh.
 
 Trả về DUY NHẤT một JSON object, không markdown, không giải thích:
-{"scope":"in_scope|out_of_scope","tool":"chat|log_weight|log_meal|log_water|daily_report|sign_up|sign_up_help|login|link|active|logout|unlink|change_username|change_email|change_password|start|help|readme","weight_kg":number|null,"food_query":string,"quantity":number|null,"water_ml":number|null,"name":string,"email":string,"password":string,"key":string,"reply":string}
+{"scope":"in_scope|out_of_scope","tool":"chat|log_weight|log_meal|log_water|daily_report|sign_up|sign_up_help|login|link|active|logout|unlink|change_username|change_email|change_password|update_profile|start|help|readme","weight_kg":number|null,"food_query":string,"quantity":number|null,"water_ml":number|null,"name":string,"email":string,"password":string,"key":string,"sex":string,"birthdate":string,"height_cm":number|null,"reply":string}
 
 Quy tắc reply (giọng mày-tao, chửi tục, cục súc):
 - out_of_scope → reply là câu từ chối thẳng mặt, bảo tao chỉ xử lý ăn uống/calo/tài khoản app.
@@ -95,7 +100,14 @@ Ví dụ:
 "kích hoạt key ABC123" → {"scope":"in_scope","tool":"active","key":"ABC123",...}
 "tao muốn đăng xuất" → {"scope":"in_scope","tool":"logout",...}
 "bot làm được gì" → {"scope":"in_scope","tool":"help",...}
+"cập nhật hồ sơ cho tao" → {"scope":"in_scope","tool":"update_profile",...}
+"tao cao 1m75 nặng 70kg" → {"scope":"in_scope","tool":"update_profile","weight_kg":70,"height_cm":175,...}
 "thời tiết hôm nay thế nào" → {"scope":"out_of_scope","tool":"chat","reply":"Cái đéo gì vậy? Tao chỉ xử lý vụ ăn uống, calo, tài khoản app thôi. Hỏi thời tiết thì cút qua chỗ khác."}`
+	// exitInstruction phân loại ý định thoát khỏi flow nhiều turn.
+	exitInstruction = `User đang làm dở một flow nhiều bước trong app Calo Tracking.
+Bạn được cho: tên flow, bước hiện tại đang hỏi gì, và tin nhắn user vừa nhập.
+Hỏi: user có ý định THOÁT/HỦY flow này không (muốn dừng, không làm nữa, đổi ý...)?
+Trả lời đúng một từ: YES hoặc NO.`
 )
 
 type opencodeAssistant struct {
@@ -321,4 +333,17 @@ func parseAgentDecision(out string) (*AgentDecision, error) {
 		return nil, err
 	}
 	return &dec, nil
+}
+
+// WantsToExit hỏi LLM đúng một từ YES/NO: user có muốn thoát flow hiện tại
+// không. Dùng khi một turn nhập sai validate, trước khi tính là một lần fail.
+func (a *opencodeAssistant) WantsToExit(ctx context.Context, sessionID, flow, prompt, text string) (bool, error) {
+	user := "Flow: " + flow + "\nBước hiện tại: " + prompt + "\nTin nhắn user: " + text
+	out, err := a.complete(ctx, sessionID, exitInstruction, truncate(user, maxQuestionRunes), exitMaxTokens)
+	if err != nil {
+		return false, err
+	}
+	first := strings.ToUpper(strings.TrimSpace(out))
+	first, _, _ = strings.Cut(first, " ")
+	return first == "YES", nil
 }
