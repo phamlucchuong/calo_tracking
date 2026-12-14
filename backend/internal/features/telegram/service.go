@@ -1,7 +1,7 @@
 package telegram
 
 // Telegram cho calo-tracking: liên kết tài khoản (link-code qua Redis +
-// webhook) và ghi nhận nhanh /can, /an, /homnay qua body/nutrition service.
+// webhook) và ghi nhận nhanh /can, /an, /daily-report qua body/nutrition service.
 
 import (
 	"context"
@@ -47,14 +47,14 @@ const (
 	minPasswordLength = 8
 )
 
-// commandDef là một lệnh bot: tên (sau dấu /) + mô tả hiện trong /tools.
+// commandDef là một lệnh bot: tên (sau dấu /) + mô tả hiện trong /help.
 type commandDef struct {
 	name string
 	desc string
 }
 
 // commands là danh sách lệnh duy nhất của bot. handleCommand dispatch theo
-// bảng này; /tools liệt kê toàn bộ.
+// bảng này; /help liệt kê toàn bộ.
 var commands = []commandDef{
 	{name: "start", desc: "bắt đầu, hướng dẫn liên kết tài khoản"},
 	{name: "link", desc: "/link <mã> — liên kết tài khoản (lấy mã trong app)"},
@@ -68,9 +68,8 @@ var commands = []commandDef{
 	{name: "unlink", desc: "/unlink — hủy liên kết"},
 	{name: "can", desc: "/can <kg> — ghi cân nặng. Ví dụ: /can 70.5"},
 	{name: "an", desc: "/an <tên món> [số lượng] — ghi món ăn. Ví dụ: /an phở bò 1"},
-	{name: "homnay", desc: "/homnay — báo cáo calo/nước/cân hôm nay"},
+	{name: "daily-report", desc: "/daily-report — báo cáo đầy đủ calo/nước/bữa ăn/cân trong ngày"},
 	{name: "readme", desc: "/readme — giới thiệu app và hướng dẫn sử dụng"},
-	{name: "tools", desc: "/tools — liệt kê các lệnh"},
 	{name: "help", desc: "/help — xem trợ giúp"},
 }
 
@@ -195,7 +194,7 @@ func (s *service) HandleUpdate(ctx context.Context, client BotClient, update Upd
 	}
 	// Fall back: không khớp command nào → nhánh agent đọc hiểu + chọn tool.
 	return s.runAndReport(ctx, client, chatID, func() error {
-		return s.handleAgentMessage(ctx, client, chatID, telegramID, text)
+		return s.handleAgentMessage(ctx, client, chatID, telegramID, username, text)
 	})
 }
 
@@ -283,30 +282,15 @@ func (s *service) handleCommand(ctx context.Context, client BotClient, chatID, t
 		return s.logWeight(ctx, client, chatID, telegramID, args)
 	case "an":
 		return s.logMeal(ctx, client, chatID, telegramID, args)
-	case "homnay":
-		return s.todaySummary(ctx, client, chatID, telegramID)
-	case "tools":
-		return client.SendMessage(ctx, chatID, toolsText())
+	case "daily-report":
+		return s.dailyReport(ctx, client, chatID, telegramID)
 	case "readme":
 		return client.SendMessage(ctx, chatID, readmeText)
 	case "help":
 		return client.SendMessage(ctx, chatID, helpText)
 	default:
-		return client.SendMessage(ctx, chatID, "Lệnh chưa hỗ trợ. Gõ /tools để xem danh sách lệnh.")
+		return client.SendMessage(ctx, chatID, "Lệnh chưa hỗ trợ. Gõ /help để xem danh sách lệnh.")
 	}
-}
-
-// toolsText liệt kê toàn bộ lệnh từ bảng commands (single source of truth).
-func toolsText() string {
-	var b strings.Builder
-	b.WriteString("Các lệnh khả dụng:")
-	for _, c := range commands {
-		b.WriteString("\n/")
-		b.WriteString(c.name)
-		b.WriteString(" — ")
-		b.WriteString(c.desc)
-	}
-	return b.String()
 }
 
 func (s *service) linkWithCode(ctx context.Context, client BotClient, chatID, telegramID int64, username, code string) error {
@@ -338,7 +322,7 @@ func (s *service) linkWithCode(ctx context.Context, client BotClient, chatID, te
 		return client.SendMessage(ctx, chatID, "Liên kết thành công! Tài khoản chưa được kích hoạt — nhập key bằng lệnh /active <key> để mở khóa.")
 	}
 
-	return client.SendMessage(ctx, chatID, "Liên kết thành công! Gõ /tools để xem các lệnh khả dụng.")
+	return client.SendMessage(ctx, chatID, "Liên kết thành công! Gõ /help để xem các lệnh khả dụng.")
 }
 
 // errLinkRace: upsert chạm unique violation vì tài khoản vừa được liên kết
@@ -433,6 +417,7 @@ func (s *service) upsertTelegramLink(ctx context.Context, userID uuid.UUID, tele
 }
 
 const helpText = `Lệnh hỗ trợ:
+/start — bắt đầu, hướng dẫn liên kết tài khoản
 /link <mã> — liên kết tài khoản (lấy mã trong app)
 /login — đăng nhập bằng username + password
 /sign-up — tạo tài khoản mới và liên kết luôn
@@ -444,9 +429,8 @@ const helpText = `Lệnh hỗ trợ:
 /unlink — hủy liên kết
 /can <kg> — ghi cân nặng
 /an <tên món> [số lượng] — ghi món ăn
-/homnay — báo cáo calo/nước/cân hôm nay
+/daily-report — báo cáo đầy đủ calo/nước/bữa ăn/cân trong ngày
 /readme — giới thiệu app và hướng dẫn sử dụng
-/tools — liệt kê các lệnh
 /help — xem trợ giúp`
 
 // readmeText chỉ mô tả nghiệp vụ cho người dùng, không nhắc gì về cách
@@ -459,10 +443,10 @@ Cách dùng bot:
 1. Bắt đầu với /start. Liên kết tài khoản bằng 1 trong 3 cách: /login (đã có tài khoản), /sign-up (tạo mới), /link <mã> (lấy mã trong app).
 2. Kích hoạt tài khoản bằng key được cấp: /active <key>. Tài khoản chưa active không dùng được các tính năng ghi nhận/hỏi-đáp.
 3. Nhắn câu hỏi tự do về món ăn, calo, bữa ăn, cân nặng, dinh dưỡng — bot trả lời sau khi bạn đã đăng nhập và kích hoạt.
-4. Ghi nhanh mỗi ngày: /can <kg> để log cân, /an <tên món> [số lượng] để log bữa ăn, /homnay để xem báo cáo calo/nước/cân hôm nay.
+4. Ghi nhanh mỗi ngày: /can <kg> để log cân, /an <tên món> [số lượng] để log bữa ăn, /daily-report để xem báo cáo đầy đủ calo/nước/bữa ăn/cân trong ngày.
 5. Đổi thông tin khi cần: /change-username, /change-email, /change-password.
 6. Xong việc: /logout để đăng xuất.
-7. Xem lại lệnh bất cứ lúc nào: /tools. Trợ giúp nhanh: /help.
+7. Xem lại lệnh bất cứ lúc nào: /help. Trợ giúp nhanh: /help.
 
 Lưu ý: hãy chat 1-1 với bot, không chia sẻ mật khẩu cho ai. Mỗi phiên nhập liệu chỉ hiệu lực vài phút, hết hạn thì gõ lại lệnh từ đầu.`
 
@@ -521,7 +505,7 @@ func (s *service) handleFlowStep(ctx context.Context, client BotClient, chatID, 
 		return s.handleChangePasswordStep(ctx, client, chatID, telegramID, text, st)
 	default:
 		_ = s.clearFlowState(ctx, chatID)
-		return client.SendMessage(ctx, chatID, "Phiên làm việc đã hết hạn, gõ /tools để bắt đầu lại.")
+		return client.SendMessage(ctx, chatID, "Phiên làm việc đã hết hạn, gõ /help để bắt đầu lại.")
 	}
 }
 
@@ -596,7 +580,7 @@ func (s *service) finishLogin(ctx context.Context, client BotClient, chatID, tel
 	if u, err := s.users.GetByID(ctx, userID); err == nil && !u.IsActive {
 		return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản chưa được kích hoạt — nhập key bằng lệnh /active <key> để mở khóa.")
 	}
-	return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản Telegram này đã được liên kết. Gõ /tools để xem các lệnh.")
+	return client.SendMessage(ctx, chatID, "Đăng nhập thành công! Tài khoản Telegram này đã được liên kết. Gõ /help để xem các lệnh.")
 }
 
 func isInvalidCredentials(err error) bool {
@@ -675,7 +659,7 @@ func (s *service) activateWithKey(ctx context.Context, client BotClient, chatID,
 	}
 	u, err := s.users.GetByID(ctx, acct.UserID)
 	if err == nil && u.IsActive {
-		return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /tools để xem các lệnh.")
+		return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /help để xem các lệnh.")
 	}
 	if err := s.activations.Activate(ctx, acct.UserID, args[0]); err != nil {
 		switch {
@@ -684,14 +668,14 @@ func (s *service) activateWithKey(ctx context.Context, client BotClient, chatID,
 		case errors.Is(err, activation.ErrKeyAlreadyUsed):
 			return client.SendMessage(ctx, chatID, "Key này đã được sử dụng, mỗi key chỉ dùng được một lần.")
 		case errors.Is(err, activation.ErrAlreadyActive):
-			return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /tools để xem các lệnh.")
+			return client.SendMessage(ctx, chatID, "Tài khoản của bạn đã được kích hoạt. Gõ /help để xem các lệnh.")
 		case errors.Is(err, user.ErrUserNotFound):
 			return client.SendMessage(ctx, chatID, "Tài khoản không còn tồn tại. Gõ /logout rồi /login lại.")
 		default:
 			return err
 		}
 	}
-	return client.SendMessage(ctx, chatID, "Kích hoạt thành công! Gõ /tools để xem các lệnh khả dụng.")
+	return client.SendMessage(ctx, chatID, "Kích hoạt thành công! Gõ /help để xem các lệnh khả dụng.")
 }
 
 // alreadyLinked dùng cho các lệnh tạo tài khoản (/login, /sign-up): nếu
