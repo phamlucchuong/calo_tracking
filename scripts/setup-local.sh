@@ -55,6 +55,14 @@ go mod download
 cd "$PROJECT_ROOT"
 echo "  Go modules downloaded"
 
+# Hot-reload runner cho backend (Air cài cục bộ vào backend/bin).
+if [ ! -x backend/bin/air ]; then
+  echo "  installing air (Go hot reload) into backend/bin..."
+  GOBIN="$PROJECT_ROOT/backend/bin" go install github.com/air-verse/air@v1.67.5
+else
+  echo "  air already installed (backend/bin/air)"
+fi
+
 # -------------------------
 # 3. Node dependencies (root orchestration + frontend)
 # -------------------------

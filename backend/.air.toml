@@ -1,0 +1,24 @@
+# Air hot-reload cho backend. Chạy qua `npm run dev:backend`
+# (scripts/dev-backend.sh tự cài air vào backend/bin nếu thiếu).
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/main ./cmd/server/main.go"
+  bin = "./tmp/main"
+  # Watch .go và .env để đổi config cũng reload (env read lúc start).
+  include_ext = ["go", "env"]
+  exclude_dir = [".git", ".idea", "tmp", "vendor", "node_modules"]
+  # Test file thay đổi không cần rebuild server.
+  exclude_regex = ["_test\\.go"]
+  delay = 300
+  stop_on_error = true
+  send_interrupt = true
+  kill_delay = "500ms"
+  rerun = false
+
+[log]
+  time = true
+
+[misc]
+  clean_on_exit = true

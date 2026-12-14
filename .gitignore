@@ -24,6 +24,9 @@ backend/bin/
 backend/server
 backend/server.exe
 
+# Air hot-reload temp build (backend/.air.toml)
+backend/tmp/
+
 # ─── Environment files ───────────────────────────────────────────
 .env
 .env.*

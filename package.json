@@ -6,9 +6,9 @@
   "scripts": {
     "predev": "npm run kill-ports",
     "dev": "npm-run-all --parallel dev:*",
-    "dev:backend": "cd backend && go run ./cmd/server/main.go",
+    "dev:backend": "bash scripts/dev-backend.sh",
     "dev:frontend": "cd frontend && pnpm dev",
-    "dev:mcp": "cd mcp-server && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload",
+    "dev:mcp": "cd mcp-server && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload --reload-dir app",
     "kill-ports": "lsof -ti:3000,8001,8080 | xargs kill -9 2>/dev/null || true",
     "setup": "bash scripts/setup-local.sh",
     "install:frontend": "cd frontend && pnpm install",
